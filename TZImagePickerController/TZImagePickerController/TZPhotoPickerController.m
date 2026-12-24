@@ -134,7 +134,7 @@ static CGFloat itemMargin = 5;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         if (reloadCameraRoll) {
             [[TZImageManager manager] getCameraRollAlbumWithFetchAssets:YES completion:^(TZAlbumModel *model) {
-                [self applyModels:model.models forAlbum:model generation:generation];
+                [self applyModels:model.models ?: @[] forAlbum:model ?: album generation:generation];
             }];
         } else if (reloadAssets) {
             [[TZImageManager manager] getAssetsFromFetchResult:result completion:^(NSArray<TZAssetModel *> *models) {
