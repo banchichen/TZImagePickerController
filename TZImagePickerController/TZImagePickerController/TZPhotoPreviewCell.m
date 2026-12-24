@@ -96,6 +96,11 @@
 @end
 
 
+@interface TZPreviewImageRequest ()
+@property (atomic, assign) BOOL cancelled;
+@property (nonatomic, assign) PHImageRequestID cloudRequestID;
+@end
+
 @implementation TZPreviewImageRequest
 
 - (BOOL)finished {
@@ -177,19 +182,22 @@
     [_scrollView setZoomScale:1.0 animated:NO];
     if (model.type == TZAssetModelMediaTypePhotoGif) {
         // 先显示缩略图
-        [[TZImageManager manager] getPhotoWithAsset:model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-            if (photo) {
-                self.imageView.image = photo;
-            }
+        [self cancelImageRequest];
+        self.imageView.image = nil;
+        self.progressView.hidden = YES;
+        [self.imageManager getPhotoWithAsset:model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+            if (self.model != model || !photo) return;
+            self.imageView.image = photo;
             [self resizeSubviews];
             if (self.isRequestingGIF) {
                 return;
             }
             // 再显示gif动图
             self.isRequestingGIF = YES;
-            [[TZImageManager manager] getOriginalPhotoDataWithAsset:model.asset progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
+            [self.imageManager getOriginalPhotoDataWithAsset:model.asset progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
                 progress = progress > 0.02 ? progress : 0.02;
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self.model != model || !self.isRequestingGIF) return;
                     BOOL iCloudSyncFailed = [TZCommonTools isICloudSyncError:error];
                     self.iCloudErrorLabel.hidden = !iCloudSyncFailed;
                     self.iCloudErrorIcon.hidden = !iCloudSyncFailed;
@@ -208,6 +216,7 @@
                 NSLog(@"[TZImagePickerController] getOriginalPhotoDataWithAsset:%f error:%@", progress, error);
 #endif
             } completion:^(NSData *data, NSDictionary *info, BOOL isDegraded) {
+                if (self.model != model) return;
                 if (!isDegraded) {
                     self.isRequestingGIF = NO;
                     self.progressView.hidden = YES;
@@ -229,46 +238,30 @@
     return [TZImageManager manager];
 }
 
+- (void)cancelImageRequest {
+    TZPreviewImageRequest *request = self.tz_imageRequest;
+    request.cancelled = YES;
+    request.completion = nil;
+    if (self.imageRequestID) [self.imageManager.photoKitManager cancelImageRequest:self.imageRequestID];
+    if (request.cloudRequestID) [self.imageManager.photoKitManager cancelImageRequest:request.cloudRequestID];
+    self.imageRequestID = 0;
+    self.tz_imageRequest = nil;
+}
+
 - (void)setAsset:(PHAsset *)asset {
+    [self cancelImageRequest];
     TZPreviewImageRequest *request = [TZPreviewImageRequest new];
     self.tz_imageRequest = request;
-    if (_asset && self.imageRequestID) {
-        [self.imageManager.photoKitManager cancelImageRequest:self.imageRequestID];
-    }
-    
     if (![_asset isEqual:asset]) self.imageView.image = nil;
     _asset = asset;
     self.progressView.hidden = YES;
-    PHImageRequestID requestID = [self.imageManager getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        if (request != self.tz_imageRequest || request.finished) return;
-        BOOL iCloudSyncFailed = !photo && [TZCommonTools isICloudSyncError:info[PHImageErrorKey]];
-        self.iCloudErrorLabel.hidden = !iCloudSyncFailed;
-        self.iCloudErrorIcon.hidden = !iCloudSyncFailed;
-        if (self.iCloudSyncFailedHandle) {
-            self.iCloudSyncFailedHandle(asset, iCloudSyncFailed);
-        }
-        if (photo) {
-            self.imageView.image = photo;
-        }
-        [self resizeSubviews];
-        if (self.imageView.tz_height && self.allowCrop) {
-            CGFloat scale = MAX(self.cropRect.size.width / self.imageView.tz_width, self.cropRect.size.height / self.imageView.tz_height);
-            if (self.scaleAspectFillCrop && scale != 1) { // 如果设置图片缩放裁剪并且图片需要缩放
-                CGFloat multiple = self.scrollView.maximumZoomScale / self.scrollView.minimumZoomScale;
-                self.scrollView.minimumZoomScale = scale;
-                self.scrollView.maximumZoomScale = scale * MAX(multiple, 2);
-                [self.scrollView setZoomScale:scale animated:YES];
-            }
-        }
-        
-        if (isDegraded) return;
-        request.state = photo ? TZPreviewImageReady : TZPreviewImageFailed;
-        self.imageRequestID = 0;
-        self.progressView.hidden = YES;
-        if (photo && self.imageProgressUpdateBlock) self.imageProgressUpdateBlock(1);
-        void (^completion)(TZPreviewImageRequest *) = request.completion;
-        request.completion = nil;
-        if (completion) completion(request);
+    TZImageManager *manager = self.imageManager;
+    PHImageRequestID requestID = [manager tz_getPhotoWithAsset:asset photoWidth:manager.tz_fullScreenWidth completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+        dispatch_block_t update = ^{
+            [self applyPhoto:photo info:info degraded:isDegraded request:request];
+        };
+        if (NSThread.isMainThread) update();
+        else dispatch_async(dispatch_get_main_queue(), update);
     } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
         if (request != self.tz_imageRequest || request.finished) return;
         request.state = TZPreviewImageSyncing;
@@ -279,16 +272,59 @@
         if (self.imageProgressUpdateBlock && progress < 1) {
             self.imageProgressUpdateBlock(progress);
         }
-        
+
         if (progress >= 1) {
             self->_progressView.hidden = YES;
         }
-    } networkAccessAllowed:YES];
-    
+    } networkAccessAllowed:YES isCancelled:^BOOL{
+        return request.cancelled;
+    } cloudRequestHandler:^(PHImageRequestID cloudID) {
+        if (cloudID == PHInvalidImageRequestID) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (request.cancelled) {
+                [manager.photoKitManager cancelImageRequest:cloudID];
+            } else if (!request.finished) {
+                request.cloudRequestID = cloudID;
+            }
+        });
+    }];
     if (request == self.tz_imageRequest && !request.finished) {
         self.imageRequestID = requestID;
     }
     [self configMaximumZoomScale];
+}
+
+- (void)applyPhoto:(UIImage *)photo info:(NSDictionary *)info degraded:(BOOL)isDegraded request:(TZPreviewImageRequest *)request {
+    if (request != self.tz_imageRequest || request.finished) return;
+    BOOL iCloudSyncFailed = !photo && [TZCommonTools isICloudSyncError:info[PHImageErrorKey]];
+    self.iCloudErrorLabel.hidden = !iCloudSyncFailed;
+    self.iCloudErrorIcon.hidden = !iCloudSyncFailed;
+    if (self.iCloudSyncFailedHandle) {
+        self.iCloudSyncFailedHandle(self.asset, iCloudSyncFailed);
+    }
+    if (photo) {
+        self.imageView.image = photo;
+    }
+    [self resizeSubviews];
+    if (self.imageView.tz_height && self.allowCrop) {
+        CGFloat scale = MAX(self.cropRect.size.width / self.imageView.tz_width, self.cropRect.size.height / self.imageView.tz_height);
+        if (self.scaleAspectFillCrop && scale != 1) { // 如果设置图片缩放裁剪并且图片需要缩放
+            CGFloat multiple = self.scrollView.maximumZoomScale / self.scrollView.minimumZoomScale;
+            self.scrollView.minimumZoomScale = scale;
+            self.scrollView.maximumZoomScale = scale * MAX(multiple, 2);
+            [self.scrollView setZoomScale:scale animated:YES];
+        }
+    }
+
+    if (isDegraded) return;
+    request.state = photo ? TZPreviewImageReady : TZPreviewImageFailed;
+    request.cloudRequestID = 0;
+    self.imageRequestID = 0;
+    self.progressView.hidden = YES;
+    if (photo && self.imageProgressUpdateBlock) self.imageProgressUpdateBlock(1);
+    void (^completion)(TZPreviewImageRequest *) = request.completion;
+    request.completion = nil;
+    if (completion) completion(request);
 }
 
 - (void)recoverSubviews {

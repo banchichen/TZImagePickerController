@@ -56,10 +56,15 @@
 @end
 
 @interface TZPhotoRequestTestManager : TZImageManager
+@property (nonatomic, assign) NSUInteger originalRequests;
 @property (nonatomic, strong) TZTestPhotoKit *stub;
 @end
 
 @implementation TZPhotoRequestTestManager
+- (PHImageRequestID)getOriginalPhotoDataWithAsset:(PHAsset *)asset progressHandler:(PHAssetImageProgressHandler)progress completion:(void (^)(NSData *, NSDictionary *, BOOL))completion {
+    self.originalRequests++;
+    return PHInvalidImageRequestID;
+}
 - (PHImageManager *)photoKitManager {
     return (id)self.stub;
 }
@@ -93,10 +98,14 @@
 @implementation TZTestPreviewView
 @end
 
-@interface TZTestPreviewController : TZPhotoPreviewController
-@property (nonatomic, strong) TZPhotoPreviewCell *currentPhotoCell;
+@interface TZTestPreviewCollection : UICollectionView
+@property (nonatomic, strong) TZPhotoPreviewCell *cell;
+@property (nonatomic, assign) NSUInteger reloads;
 @end
-@implementation TZTestPreviewController
+@implementation TZTestPreviewCollection
+- (UICollectionViewCell *)cellForItemAtIndexPath:(NSIndexPath *)path { return self.cell; }
+- (NSArray *)visibleCells { return self.cell ? @[self.cell] : @[]; }
+- (void)reloadData { self.reloads++; }
 @end
 
 @interface TZPhotoRequestTestPicker : TZImagePickerController
@@ -521,7 +530,7 @@
 }
 
 - (void)testPreviewFailureAfterThumbnailCannotResumeCrop {
-    TZTestPreviewController *preview = [TZTestPreviewController new];
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
     TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
     picker.maxImagesCount = 1;
     picker.allowCrop = YES;
@@ -533,9 +542,11 @@
     view.imageManager = [TZPhotoRequestTestManager new];
     TZTestPhotoKit *stub = [TZTestPhotoKit new];
     view.imageManager.stub = stub;
-    preview.currentPhotoCell = [TZPhotoPreviewCell new];
-    preview.currentPhotoCell.previewView = view;
-    preview.currentPhotoCell.model = model;
+    TZTestPreviewCollection *collection = [[TZTestPreviewCollection alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
+    collection.cell = [TZPhotoPreviewCell new];
+    [preview setValue:collection forKey:@"collectionView"];
+    collection.cell.previewView = view;
+    collection.cell.model = model;
     view.imageProgressUpdateBlock = ^(double progress) { XCTAssertLessThan(progress, 1); };
     stub.cancelledIDs = [NSMutableSet set];
     stub.sendResult(nil, @{PHImageResultIsInCloudKey: @YES});
@@ -555,33 +566,93 @@
     view.imageManager.stub = nil;
 }
 
-- (void)testOnlyCurrentPreviewRequestCanResumeDone {
-    TZTestPreviewController *preview = [TZTestPreviewController new];
-    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
-    picker.selectedAssets = [NSMutableArray array];
+- (void)testFailedOrReusedGIFPosterDoesNotStartOriginalRequest {
     TZTestPreviewView *view = [[TZTestPreviewView alloc] initWithFrame:CGRectMake(0, 0, 100, 100)];
     view.imageManager = [TZPhotoRequestTestManager new];
     TZTestPhotoKit *stub = [TZTestPhotoKit new];
     view.imageManager.stub = stub;
-    preview.currentPhotoCell = [TZPhotoPreviewCell new];
-    preview.currentPhotoCell.previewView = view;
+    view.model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhotoGif];
+    void (^stale)(UIImage *, NSDictionary *) = stub.sendResult;
+    view.model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhotoGif];
+    stale([UIImage systemImageNamed:@"photo"], @{});
+    stub.sendResult(nil, @{PHImageErrorKey: [NSError errorWithDomain:@"Test" code:1 userInfo:nil]});
+    XCTAssertNil(view.imageView.image);
+    XCTAssertEqual(view.imageManager.originalRequests, 0u);
+    view.imageManager.stub = nil;
+}
+
+- (void)testAssetOnlyDoneDoesNotWaitForPreview {
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
+    picker.onlyReturnAsset = YES;
+    picker.selectedAssets = [NSMutableArray array];
+    TZTestPreviewCollection *collection = [[TZTestPreviewCollection alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
+    collection.cell = [TZPhotoPreviewCell new];
+    [preview setValue:collection forKey:@"collectionView"];
+    collection.cell.previewView.tz_imageRequest = [TZPreviewImageRequest new];
+    collection.cell.previewView.tz_imageRequest.state = TZPreviewImageSyncing;
     __block NSUInteger completions = 0;
     preview.doneButtonClickBlock = ^(BOOL original) { completions++; };
+    [preview doneButtonClick];
+    XCTAssertEqual(completions, 1u);
+    XCTAssertEqual(picker.alerts, 0u);
+}
+
+- (void)testCropLayoutKeepsPendingRequestAndRejectsStaleResult {
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
+    picker.selectedAssets = [NSMutableArray array];
+    picker.maxImagesCount = 1;
+    picker.allowCrop = YES;
+    picker.cropRect = CGRectMake(10, 10, 60, 60);
+    [preview loadViewIfNeeded];
+    TZTestPreviewView *view = [[TZTestPreviewView alloc] initWithFrame:CGRectMake(0, 0, 100, 100)];
+    view.imageManager = [TZPhotoRequestTestManager new];
+    TZTestPhotoKit *stub = [TZTestPhotoKit new];
+    stub.cancelledIDs = [NSMutableSet set];
+    view.imageManager.stub = stub;
+    TZTestPreviewCollection *collection = [[TZTestPreviewCollection alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
+    collection.cell = [TZPhotoPreviewCell new];
+    [preview setValue:collection forKey:@"collectionView"];
+    collection.cell.previewView = view;
+    [preview.view addSubview:view];
+    [view layoutIfNeeded];
     PHAsset *asset = (id)[TZTestPhotoAsset new];
+    TZAssetModel *model = [TZAssetModel modelWithAsset:asset type:TZAssetModelMediaTypePhoto];
+    preview.models = [NSMutableArray arrayWithObject:model];
+    __block NSUInteger completions = 0;
+    preview.doneButtonClickBlockCropMode = ^(UIImage *image, id result) {
+        XCTAssertTrue(NSThread.isMainThread);
+        XCTAssertNotNil(image);
+        XCTAssertEqual(result, asset);
+        completions++;
+    };
     view.asset = asset;
-    view.tz_imageRequest.state = TZPreviewImageSyncing;
-    [preview doneButtonClick];
     void (^stale)(UIImage *, NSDictionary *) = stub.sendResult;
+    stub.sendResult(nil, @{PHImageResultIsInCloudKey: @YES});
     view.asset = asset;
     view.tz_imageRequest.state = TZPreviewImageSyncing;
     [preview doneButtonClick];
-    UIImage *photo = [UIImage systemImageNamed:@"photo"];
+    NSUInteger reloads = collection.reloads;
+    [preview viewDidLayoutSubviews];
+    XCTAssertEqual(collection.reloads, reloads);
+    XCTAssertTrue(CGRectEqualToRect(view.cropRect, picker.cropRect));
+    XCTAssertNotNil(view.tz_imageRequest.completion);
+    UIImage *photo = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(100, 100)] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [context fillRect:CGRectMake(0, 0, 100, 100)];
+    }];
     stale(photo, @{});
     XCTAssertNil(view.imageView.image);
     XCTAssertEqual(completions, 0u);
-    stub.sendResult(photo, @{});
-    stub.sendResult(photo, @{});
+    XCTestExpectation *finished = [self expectationWithDescription:@"Current preview finished on main"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        stub.sendResult(photo, @{});
+        stub.sendResult(photo, @{});
+        dispatch_async(dispatch_get_main_queue(), ^{ [finished fulfill]; });
+    });
+    [self waitForExpectationsWithTimeout:2 handler:nil];
     XCTAssertEqual(completions, 1u);
+    XCTAssertEqualObjects(stub.cancelledIDs, [NSSet setWithArray:(@[@11, @22])]);
     view.imageManager.stub = nil;
 }
 

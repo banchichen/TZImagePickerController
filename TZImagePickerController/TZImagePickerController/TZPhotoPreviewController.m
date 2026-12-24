@@ -287,7 +287,13 @@
         [_collectionView setContentOffset:CGPointMake(offsetX, 0)];
     }
     if (_tzImagePickerVc.allowCrop) {
-        [_collectionView reloadData];
+        // 只更新裁剪区域，布局变化不应替换正在等待的图片请求。
+        for (TZPhotoPreviewCell *cell in _collectionView.visibleCells) {
+            if (![cell isKindOfClass:TZPhotoPreviewCell.class]) continue;
+            if (CGRectEqualToRect(cell.cropRect, _tzImagePickerVc.cropRect)) continue;
+            cell.cropRect = _tzImagePickerVc.cropRect;
+            [cell.previewView setNeedsLayout];
+        }
     }
     
     CGFloat toolBarHeight = 44 + [TZCommonTools tz_safeAreaInsets].bottom;
@@ -457,22 +463,20 @@
     });
 }
 
-- (BOOL)canFinishWithPhotoCell:(TZPhotoPreviewCell *)cell {
+- (BOOL)prepareCropWithCell:(TZPhotoPreviewCell *)cell {
     TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
-    if (picker.allowCrop && !cell) return NO;
+    if (!cell) return NO;
     TZPreviewImageRequest *request = cell.previewView.tz_imageRequest;
     if (request && request == self.pendingDoneRequest) return NO;
-    if (picker.allowCrop && request.state == TZPreviewImageFailed) {
+    if (request.state == TZPreviewImageFailed) {
         cell.previewView.asset = cell.model.asset;
         request = cell.previewView.tz_imageRequest;
     }
-    BOOL needsPreview = picker.allowCrop || _selectButton.isSelected || !picker.selectedModels.count;
-    if ((request.state == TZPreviewImageSyncing && needsPreview) ||
-        (picker.allowCrop && request && request.state == TZPreviewImageLoading)) {
+    if (request && !request.finished) {
         [self waitForPreviewRequest:request];
         return NO;
     }
-    if (picker.allowCrop && (!cell.previewView.imageView.image || request.state == TZPreviewImageFailed)) {
+    if (!cell.previewView.imageView.image || request.state == TZPreviewImageFailed) {
         TZShowPhotoLoadError(picker, nil, self.currentIndex);
         return NO;
     }
@@ -481,8 +485,9 @@
 
 - (void)doneButtonClick {
     TZPhotoPreviewCell *cell = self.currentPhotoCell;
-    if (![self canFinishWithPhotoCell:cell]) return;
     TZImagePickerController *_tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+    // 只有裁剪消费当前预览图。普通选图由网格独立取图，直接返回资源无需等待。
+    if (_tzImagePickerVc.allowCrop && ![self prepareCropWithCell:cell]) return;
     TZAssetModel *automaticModel = nil;
     // 如果没有选中过照片 点击确定时选中当前预览的照片
     if (_tzImagePickerVc.selectedModels.count == 0 && _tzImagePickerVc.minImagesCount <= 0 && _tzImagePickerVc.autoSelectCurrentWhenDone) {
