@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
                               completion:(nullable void (^)(UIImage * _Nullable photo, NSDictionary * _Nullable info, BOOL isDegraded))completion
                          progressHandler:(nullable PHAssetImageProgressHandler)progressHandler
                     networkAccessAllowed:(BOOL)networkAccessAllowed
+                             isCancelled:(nullable BOOL (^)(void))isCancelled
                      cloudRequestHandler:(nullable void (^)(PHImageRequestID requestID))cloudRequestHandler;
 
 @end

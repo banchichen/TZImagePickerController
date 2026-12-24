@@ -390,7 +390,7 @@ static dispatch_once_t onceToken;
 }
 
 - (PHImageRequestID)getPhotoWithAsset:(PHAsset *)asset photoWidth:(CGFloat)photoWidth completion:(void (^)(UIImage *photo,NSDictionary *info,BOOL isDegraded))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler networkAccessAllowed:(BOOL)networkAccessAllowed {
-    return [self tz_getPhotoWithAsset:asset photoWidth:photoWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed cloudRequestHandler:nil];
+    return [self tz_getPhotoWithAsset:asset photoWidth:photoWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed isCancelled:nil cloudRequestHandler:nil];
 }
 
 - (PHImageRequestID)tz_getPhotoWithAsset:(PHAsset *)asset
@@ -398,6 +398,7 @@ static dispatch_once_t onceToken;
                               completion:(void (^)(UIImage *photo, NSDictionary *info, BOOL isDegraded))completion
                          progressHandler:(PHAssetImageProgressHandler)progressHandler
                     networkAccessAllowed:(BOOL)networkAccessAllowed
+                             isCancelled:(BOOL (^)(void))isCancelled
                      cloudRequestHandler:(void (^)(PHImageRequestID requestID))cloudRequestHandler {
     CGSize imageSize;
     if (photoWidth < TZScreenWidth && photoWidth < _photoPreviewMaxWidth) {
@@ -433,6 +434,7 @@ static dispatch_once_t onceToken;
         if (result) {
             if (completion) completion([self fixOrientation:result], info, degraded);
         } else if (networkAccessAllowed && [info[PHImageResultIsInCloudKey] boolValue]) {
+            if (isCancelled && isCancelled()) return;
             PHImageRequestID cloudID = [self requestImageDataForAsset:asset completion:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
                 UIImage *resultImage = imageData ? [UIImage imageWithData:imageData] : nil;
                 if (resultImage && ![TZImagePickerConfig sharedInstance].notScaleImage) {

@@ -8,7 +8,8 @@
 
 #import "TZPhotoPickerController.h"
 #import "TZImagePickerController.h"
-#import "TZPhotoPreviewController.h"
+#import "../Private/TZPhotoPreview+Private.h"
+#import "../Private/TZPhotoSyncAlert.h"
 #import "TZAssetCell.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
@@ -495,6 +496,12 @@ static CGFloat itemMargin = 5;
         automaticModel.isSelected = YES;
         [tzImagePickerVc addSelectedModel:automaticModel];
     }
+    [self submitSelectionWithRollbackModel:automaticModel];
+}
+
+- (void)submitSelectionWithRollbackModel:(TZAssetModel *)automaticModel {
+    if (self.isFetchingMedia) return;
+    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     // 1.6.8 判断是否满足最小必选张数的限制
     if (tzImagePickerVc.minImagesCount && tzImagePickerVc.selectedModels.count < tzImagePickerVc.minImagesCount) {
         [self undoAutomaticSelection:automaticModel];
@@ -524,37 +531,14 @@ static CGFloat itemMargin = 5;
     [TZImageRequestOperation requestPhotosForAssets:assets onQueue:self.operationQueue scaleToWidth:width syncing:^{
         syncAlert = [picker showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
     } completed:^(NSArray *photos, NSArray *infos) {
-        [self afterSyncAlertTransition:syncAlert perform:^{
-            void (^finish)(void) = ^{
-                [self didGetAllPhotos:photos assets:assets infoArr:infos];
-            };
-            if (syncAlert.presentingViewController) {
-                [syncAlert dismissViewControllerAnimated:YES completion:finish];
-            } else {
-                finish();
-            }
-        }];
+        TZDismissSyncAlert(syncAlert, ^{
+            [self didGetAllPhotos:photos assets:assets infoArr:infos];
+        });
     } failed:^(NSInteger index) {
-        [self afterSyncAlertTransition:syncAlert perform:^{
+        TZAfterSyncAlertTransition(syncAlert, ^{
             [self failFetchingAtIndex:index automaticModel:automaticModel syncAlert:syncAlert];
-        }];
+        });
     }];
-}
-
-- (void)afterSyncAlertTransition:(UIAlertController *)alert perform:(void (^)(void))action {
-    if (!alert.isBeingDismissed && !alert.isBeingPresented) {
-        action();
-        return;
-    }
-    // 关闭动画期间 presentingViewController 仍然存在，转场结束后再决定复用还是新建弹窗。
-    id<UIViewControllerTransitionCoordinator> coordinator = alert.transitionCoordinator ?: alert.presentingViewController.transitionCoordinator;
-    if (coordinator) {
-        [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-            dispatch_async(dispatch_get_main_queue(), action);
-        }];
-    } else {
-        dispatch_async(dispatch_get_main_queue(), action);
-    }
 }
 
 - (void)undoAutomaticSelection:(TZAssetModel *)model {
@@ -569,17 +553,8 @@ static CGFloat itemMargin = 5;
 - (void)failFetchingAtIndex:(NSInteger)index automaticModel:(TZAssetModel *)automaticModel syncAlert:(UIAlertController *)alertView {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     [self finishFetchingMedia];
-    // 无预览时点选 GIF 或视频也可能触发自动完成，只撤销本次自动加入的项。
-    if (!automaticModel && tzImagePickerVc.maxImagesCount == 1 && !tzImagePickerVc.showSelectBtn) {
-        automaticModel = tzImagePickerVc.selectedModels.firstObject;
-    }
     [self undoAutomaticSelection:automaticModel];
-    NSString *title = [NSString stringWithFormat:[NSBundle tz_localizedStringForKey:@"Could not load photo %zd. Try again or change your selection."], index + 1];
-    if (alertView.presentingViewController) {
-        alertView.title = title;
-    } else {
-        [tzImagePickerVc showAlertWithTitle:title];
-    }
+    TZShowPhotoLoadError(tzImagePickerVc, alertView, index);
 }
 
 - (void)finishFetchingMedia {
@@ -960,11 +935,11 @@ static CGFloat itemMargin = 5;
         [strongSelf.collectionView reloadData];
         [strongSelf refreshBottomToolBarStatus];
     }];
-    [photoPreviewVc setDoneButtonClickBlock:^(BOOL isSelectOriginalPhoto) {
+    photoPreviewVc.tz_finishSelection = ^(BOOL isSelectOriginalPhoto, TZAssetModel *automaticModel) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         strongSelf.isSelectOriginalPhoto = isSelectOriginalPhoto;
-        [strongSelf doneButtonClick];
-    }];
+        [strongSelf submitSelectionWithRollbackModel:automaticModel];
+    };
     [photoPreviewVc setDoneButtonClickBlockCropMode:^(UIImage *cropedImage, id asset) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         NSArray *assets = @[];

@@ -6,10 +6,10 @@
 //  Copyright © 2015年 谭真. All rights reserved.
 //
 
-#import "TZPhotoPreviewCell.h"
+#import "../Private/TZPhotoPreview+Private.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
-#import "TZImageManager.h"
+#import "../Private/TZImageManager+Private.h"
 #import "TZProgressView.h"
 #import "TZImageCropManager.h"
 #import <MediaPlayer/MediaPlayer.h>
@@ -95,6 +95,14 @@
 
 @end
 
+
+@implementation TZPreviewImageRequest
+
+- (BOOL)finished {
+    return self.state == TZPreviewImageReady || self.state == TZPreviewImageFailed;
+}
+
+@end
 
 @interface TZPhotoPreviewView ()<UIScrollViewDelegate>
 @property (assign, nonatomic) BOOL isRequestingGIF;
@@ -217,20 +225,28 @@
     }
 }
 
+- (TZImageManager *)imageManager {
+    return [TZImageManager manager];
+}
+
 - (void)setAsset:(PHAsset *)asset {
+    TZPreviewImageRequest *request = [TZPreviewImageRequest new];
+    self.tz_imageRequest = request;
     if (_asset && self.imageRequestID) {
-        [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
+        [self.imageManager.photoKitManager cancelImageRequest:self.imageRequestID];
     }
     
+    if (![_asset isEqual:asset]) self.imageView.image = nil;
     _asset = asset;
-    self.imageRequestID = [[TZImageManager manager] getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+    self.progressView.hidden = YES;
+    PHImageRequestID requestID = [self.imageManager getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+        if (request != self.tz_imageRequest || request.finished) return;
         BOOL iCloudSyncFailed = !photo && [TZCommonTools isICloudSyncError:info[PHImageErrorKey]];
         self.iCloudErrorLabel.hidden = !iCloudSyncFailed;
         self.iCloudErrorIcon.hidden = !iCloudSyncFailed;
         if (self.iCloudSyncFailedHandle) {
             self.iCloudSyncFailedHandle(asset, iCloudSyncFailed);
         }
-        if (![asset isEqual:self->_asset]) return;
         if (photo) {
             self.imageView.image = photo;
         }
@@ -245,15 +261,17 @@
             }
         }
         
-        self->_progressView.hidden = YES;
-        if (self.imageProgressUpdateBlock) {
-            self.imageProgressUpdateBlock(1);
-        }
-        if (!isDegraded) {
-            self.imageRequestID = 0;
-        }
+        if (isDegraded) return;
+        request.state = photo ? TZPreviewImageReady : TZPreviewImageFailed;
+        self.imageRequestID = 0;
+        self.progressView.hidden = YES;
+        if (photo && self.imageProgressUpdateBlock) self.imageProgressUpdateBlock(1);
+        void (^completion)(TZPreviewImageRequest *) = request.completion;
+        request.completion = nil;
+        if (completion) completion(request);
     } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
-        if (![asset isEqual:self->_asset]) return;
+        if (request != self.tz_imageRequest || request.finished) return;
+        request.state = TZPreviewImageSyncing;
         self->_progressView.hidden = NO;
         [self bringSubviewToFront:self->_progressView];
         progress = progress > 0.02 ? progress : 0.02;
@@ -264,10 +282,12 @@
         
         if (progress >= 1) {
             self->_progressView.hidden = YES;
-            self.imageRequestID = 0;
         }
     } networkAccessAllowed:YES];
     
+    if (request == self.tz_imageRequest && !request.finished) {
+        self.imageRequestID = requestID;
+    }
     [self configMaximumZoomScale];
 }
 

@@ -74,7 +74,9 @@
                 self.progressBlock(progress, error, stop, info);
             }
         });
-    } networkAccessAllowed:YES cloudRequestHandler:^(PHImageRequestID cloudID) {
+    } networkAccessAllowed:YES isCancelled:^BOOL{
+        return self.isCancelled;
+    } cloudRequestHandler:^(PHImageRequestID cloudID) {
         [self trackRequestID:cloudID];
     }];
     [self trackRequestID:requestID];
