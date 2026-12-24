@@ -7,6 +7,32 @@
 //
 
 #import <XCTest/XCTest.h>
+#import "../TZImagePickerController/TZImagePickerController/TZImagePickerController.h"
+#import "../TZImagePickerController/TZImagePickerController/TZPhotoPickerController.h"
+
+@interface TZPhotoPickerController (ScrollTests)
+@property (nonatomic, strong) TZCollectionView *collectionView;
+- (void)scrollCollectionViewToBottom;
+@end
+
+@interface TZScrollTestCollectionView : TZCollectionView
+@property (nonatomic, assign) NSInteger displayedCount;
+@property (nonatomic, strong) NSIndexPath *scrollTarget;
+@end
+
+@implementation TZScrollTestCollectionView
+- (NSInteger)numberOfSections {
+    return 1;
+}
+
+- (NSInteger)numberOfItemsInSection:(NSInteger)section {
+    return self.displayedCount;
+}
+
+- (void)scrollToItemAtIndexPath:(NSIndexPath *)indexPath atScrollPosition:(UICollectionViewScrollPosition)position animated:(BOOL)animated {
+    self.scrollTarget = indexPath;
+}
+@end
 
 @interface TZImagePickerControllerTests : XCTestCase
 
@@ -24,9 +50,37 @@
     [super tearDown];
 }
 
-- (void)testExample {
-    // This is an example of a functional test case.
-    // Use XCTAssert and related functions to verify your tests produce the correct results.
+- (void)testDelayedScrollUsesDisplayedItemCount {
+    BOOL previousSortOrder = [TZImageManager manager].sortAscendingByModificationDate;
+    [self addTeardownBlock:^{
+        [TZImageManager manager].sortAscendingByModificationDate = previousSortOrder;
+    }];
+    TZPhotoPickerController *controller = [[TZPhotoPickerController alloc] init];
+    TZImagePickerController *picker = [[TZImagePickerController alloc] initWithRootViewController:controller];
+    TZScrollTestCollectionView *grid = [[TZScrollTestCollectionView alloc] initWithFrame:CGRectZero
+                                                                 collectionViewLayout:[UICollectionViewFlowLayout new]];
+    controller.collectionView = grid;
+    // #1729: a photo was inserted, but the grid still displays the previous snapshot.
+    [controller setValue:[@[[TZAssetModel new], [TZAssetModel new], [TZAssetModel new]] mutableCopy] forKey:@"models"];
+    grid.displayedCount = 2;
+    picker.sortAscendingByModificationDate = YES;
+    [controller scrollCollectionViewToBottom];
+    XCTAssertEqualObjects(grid.scrollTarget, [NSIndexPath indexPathForItem:1 inSection:0]);
+
+    picker.sortAscendingByModificationDate = NO;
+    [controller scrollCollectionViewToBottom];
+    XCTAssertEqualObjects(grid.scrollTarget, [NSIndexPath indexPathForItem:0 inSection:0]);
+}
+
+- (void)testDelayedScrollRevealsEmptyGridWithoutScrolling {
+    TZPhotoPickerController *controller = [[TZPhotoPickerController alloc] init];
+    TZScrollTestCollectionView *grid = [[TZScrollTestCollectionView alloc] initWithFrame:CGRectZero
+                                                                 collectionViewLayout:[UICollectionViewFlowLayout new]];
+    controller.collectionView = grid;
+    grid.hidden = YES;
+    [controller scrollCollectionViewToBottom];
+    XCTAssertNil(grid.scrollTarget);
+    XCTAssertFalse(grid.hidden);
 }
 
 - (void)testPerformanceExample {
