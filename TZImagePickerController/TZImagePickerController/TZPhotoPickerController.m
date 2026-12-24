@@ -19,8 +19,15 @@
 #import "TZImageRequestOperation.h"
 #import "TZAuthLimitedFooterTipView.h"
 #import <PhotosUI/PhotosUI.h>
+
+// 内部查询允许返回 nil，公开的成功回调仍然只传递有效相册。
+@interface TZImageManager (TZCameraRollLookup)
+- (nullable TZAlbumModel *)tz_cameraRollAlbumWithFetchAssets:(BOOL)needFetchAssets;
+@end
+
 @interface TZPhotoPickerController ()<UICollectionViewDataSource,UICollectionViewDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate, PHPhotoLibraryChangeObserver> {
     NSMutableArray *_models;
+    NSUInteger _assetFetchGeneration;
     
     UIView *_bottomToolBar;
     UIButton *_previewButton;
@@ -121,31 +128,36 @@ static CGFloat itemMargin = 5;
 
 - (void)fetchAssetModels {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
-    if (_isFirstAppear && !_model.models.count) {
+    TZAlbumModel *album = self.model;
+    PHFetchResult *result = album.result;
+    NSArray *cachedModels = album.models;
+    if (_isFirstAppear && !cachedModels.count) {
         [tzImagePickerVc showProgressHUD];
     }
+    NSUInteger generation = ++_assetFetchGeneration;
+    BOOL reloadCameraRoll = !tzImagePickerVc.sortAscendingByModificationDate && _isFirstAppear && album.isCameraRoll;
+    BOOL reloadAssets = _showTakePhotoBtn || _isFirstAppear || !cachedModels || [UIDevice currentDevice].systemVersion.floatValue >= 14.0;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        CGFloat systemVersion = [[[UIDevice currentDevice] systemVersion] floatValue];
-        if (!tzImagePickerVc.sortAscendingByModificationDate && self->_isFirstAppear && self->_model.isCameraRoll) {
-            [[TZImageManager manager] getCameraRollAlbumWithFetchAssets:YES completion:^(TZAlbumModel *model) {
-                self->_model = model;
-                self->_models = [NSMutableArray arrayWithArray:self->_model.models];
-                [self initSubviews];
-            }];
-        } else if (self->_showTakePhotoBtn || self->_isFirstAppear || !self.model.models || systemVersion >= 14.0) {
-            [[TZImageManager manager] getAssetsFromFetchResult:self->_model.result completion:^(NSArray<TZAssetModel *> *models) {
-                self->_models = [NSMutableArray arrayWithArray:models];
-                [self initSubviews];
+        if (reloadCameraRoll) {
+            TZAlbumModel *model = [[TZImageManager manager] tz_cameraRollAlbumWithFetchAssets:YES];
+            [self applyModels:model.models ?: @[] forAlbum:model ?: album generation:generation];
+        } else if (reloadAssets) {
+            [[TZImageManager manager] getAssetsFromFetchResult:result completion:^(NSArray<TZAssetModel *> *models) {
+                [self applyModels:models forAlbum:album generation:generation];
             }];
         } else {
-            self->_models = [NSMutableArray arrayWithArray:self->_model.models];
-            [self initSubviews];
+            [self applyModels:cachedModels forAlbum:album generation:generation];
         }
     });
 }
 
-- (void)initSubviews {
+- (void)applyModels:(NSArray<TZAssetModel *> *)models forAlbum:(TZAlbumModel *)album generation:(NSUInteger)generation {
+    NSMutableArray *assetModels = [NSMutableArray arrayWithArray:models];
     dispatch_async(dispatch_get_main_queue(), ^{
+        // 相册连续变化时，忽略晚到的旧结果。数据源和列表必须在同一次主线程任务中更新。
+        if (generation != self->_assetFetchGeneration) return;
+        self->_model = album;
+        self->_models = assetModels;
         TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
         [tzImagePickerVc hideProgressHUD];
         
@@ -969,14 +981,15 @@ static CGFloat itemMargin = 5;
 }
 
 - (void)scrollCollectionViewToBottom {
-    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
-    NSInteger item = 0;
-    if (tzImagePickerVc.sortAscendingByModificationDate) {
-        item = [self getAllCellCount] - 1;
+    // 延迟滚动期间相册可能已变化，以列表当前的实际数量为准。
+    NSInteger count = _collectionView.numberOfSections > 0 ? [_collectionView numberOfItemsInSection:0] : 0;
+    if (count > 0) {
+        TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+        NSInteger item = tzImagePickerVc.sortAscendingByModificationDate ? count - 1 : 0;
+        [_collectionView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:item inSection:0] atScrollPosition:UICollectionViewScrollPositionBottom animated:NO];
+        _shouldScrollToBottom = NO;
     }
-    [self->_collectionView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:item inSection:0] atScrollPosition:UICollectionViewScrollPositionBottom animated:NO];
-    self->_shouldScrollToBottom = NO;
-    self->_collectionView.hidden = NO;
+    _collectionView.hidden = NO;
 }
 
 - (void)checkSelectedModels {
