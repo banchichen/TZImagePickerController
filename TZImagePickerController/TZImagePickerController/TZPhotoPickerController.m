@@ -742,7 +742,9 @@ static CGFloat itemMargin = 5;
                     if (!tzImagePickerVc.allowPickingMultipleVideo && (model.type == TZAssetModelMediaTypeVideo || model.type == TZAssetModelMediaTypePhotoGif)) {
                         shouldDone = YES;
                     }
-                    if (shouldDone) {
+                    // 有勾选入口且未达到最小张数时，先按普通多选处理。
+                    BOOL meetsMinimum = tzImagePickerVc.selectedModels.count + 1 >= tzImagePickerVc.minImagesCount;
+                    if (shouldDone && (meetsMinimum || strongCell.selectPhotoButton.hidden)) {
                         [strongSelf finishSelectionWithAutomaticModel:model];
                         return;
                     }

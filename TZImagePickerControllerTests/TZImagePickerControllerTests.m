@@ -448,6 +448,24 @@
     XCTAssertEqual(picker.selectedModels.count, 0u);
 }
 
+- (void)testRetryAutoSelectsPhotoWhenHiddenCheckmarkIsStale {
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
+    picker.maxImagesCount = 1;
+    picker.showSelectBtn = NO;
+    picker.autoSelectCurrentWhenDone = YES;
+    picker.selectedAssets = [NSMutableArray array];
+    TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    preview.models = [NSMutableArray arrayWithObject:model];
+    UIButton *checkmark = [UIButton new];
+    checkmark.hidden = YES;
+    checkmark.selected = YES;
+    [preview setValue:checkmark forKey:@"selectButton"];
+    [preview doneButtonClick];
+    XCTAssertEqualObjects(picker.selectedModels, @[model]);
+    XCTAssertTrue(model.isSelected);
+}
+
 - (void)testPerformanceExample {
     // This is an example of a performance test case.
     [self measureBlock:^{

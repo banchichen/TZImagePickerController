@@ -431,7 +431,8 @@
         if ([[TZImageManager manager] isAssetCannotBeSelected:model.asset]) {
             return;
         }
-        // 取图失败时预览页仍可操作，勾选状态和数量要与已选模型一致。
+        // 自动单选失败后列表已清空，隐藏的按钮可能仍保留上次的勾选状态。
+        _selectButton.selected = NO;
         [self select:_selectButton refreshCount:_tzImagePickerVc.showSelectBtn];
     }
     NSIndexPath *indexPath = [NSIndexPath indexPathForItem:self.currentIndex inSection:0];
