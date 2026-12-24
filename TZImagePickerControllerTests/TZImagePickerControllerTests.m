@@ -16,6 +16,16 @@
 - (void)scrollCollectionViewToBottom;
 @end
 
+@interface TZCameraRollTestManager : TZImageManager
+@property (nonatomic, strong) TZAlbumModel *cameraRoll;
+@end
+
+@implementation TZCameraRollTestManager
+- (TZAlbumModel *)tz_cameraRollAlbumWithFetchAssets:(BOOL)needFetchAssets {
+    return self.cameraRoll;
+}
+@end
+
 @interface TZFetchTestController : TZPhotoPickerController
 @property (nonatomic, copy) void (^onGridRefresh)(NSArray<TZAssetModel *> *models);
 @end
@@ -59,6 +69,22 @@
 - (void)tearDown {
     // Put teardown code here. This method is called after the invocation of each test method in the class.
     [super tearDown];
+}
+
+- (void)testCameraRollCallbackDistinguishesMissingAndEmptyAlbums {
+    TZCameraRollTestManager *manager = [TZCameraRollTestManager new];
+    [manager getCameraRollAlbumWithFetchAssets:YES completion:^(TZAlbumModel *album) {
+        XCTFail(@"A missing camera roll must not trigger the public success callback");
+    }];
+
+    manager.cameraRoll = [TZAlbumModel new];
+    manager.cameraRoll.models = @[];
+    __block NSUInteger callbacks = 0;
+    [manager getCameraRollAlbumWithFetchAssets:YES completion:^(TZAlbumModel *album) {
+        XCTAssertEqual(album, manager.cameraRoll);
+        callbacks++;
+    }];
+    XCTAssertEqual(callbacks, 1u);
 }
 
 - (void)testOnlyLatestFetchUpdatesGridOnMainQueue {
