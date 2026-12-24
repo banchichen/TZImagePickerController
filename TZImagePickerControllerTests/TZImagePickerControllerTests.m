@@ -15,23 +15,40 @@
 @property (nonatomic, strong) NSOperationQueue *operationQueue;
 @property (nonatomic, assign) BOOL isFetchingMedia;
 - (void)doneButtonClick;
+- (void)finishSelectionWithAutomaticModel:(TZAssetModel *)model;
+@end
+
+@interface TZPhotoPreviewController (PhotoRequestTests)
+- (void)doneButtonClick;
+- (void)select:(UIButton *)button;
 @end
 
 @interface TZTestPhotoKit : NSObject
 @property (nonatomic, copy) void (^sendResult)(UIImage *, NSDictionary *);
 @property (nonatomic, assign) BOOL requestedData;
+@property (nonatomic, copy) PHAssetImageProgressHandler sendProgress;
+@property (nonatomic, copy) void (^sendData)(NSData *, NSString *, UIImageOrientation, NSDictionary *);
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *cancelledIDs;
 @end
 
 @implementation TZTestPhotoKit
 - (PHImageRequestID)requestImageForAsset:(PHAsset *)asset targetSize:(CGSize)size contentMode:(PHImageContentMode)mode options:(PHImageRequestOptions *)options resultHandler:(void (^)(UIImage *, NSDictionary *))handler {
     self.sendResult = handler;
-    return PHInvalidImageRequestID;
+    return 11;
 }
 
 - (PHImageRequestID)requestImageDataForAsset:(PHAsset *)asset options:(PHImageRequestOptions *)options resultHandler:(void (^)(NSData *, NSString *, UIImageOrientation, NSDictionary *))handler {
     self.requestedData = YES;
+    if (self.cancelledIDs) {
+        self.sendProgress = options.progressHandler;
+        self.sendData = handler;
+        return 22;
+    }
     handler(nil, nil, UIImageOrientationUp, @{PHImageErrorKey: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]});
     return PHInvalidImageRequestID;
+}
+- (void)cancelImageRequest:(PHImageRequestID)requestID {
+    [self.cancelledIDs addObject:@(requestID)];
 }
 @end
 
@@ -45,13 +62,24 @@
 }
 @end
 
+@interface TZTestImageRequestOperation : TZImageRequestOperation
+@property (nonatomic, strong) TZPhotoRequestTestManager *imageManager;
+@end
+
+@implementation TZTestImageRequestOperation
+@end
+
 @interface TZTestPhotoAsset : NSObject
+@property (nonatomic, copy) NSString *localIdentifier;
 @end
 
 @implementation TZTestPhotoAsset
 - (NSUInteger)pixelWidth { return 800; }
 - (NSUInteger)pixelHeight { return 600; }
-- (NSString *)localIdentifier { return @"test-photo"; }
+- (instancetype)init {
+    if ((self = [super init])) _localIdentifier = NSUUID.UUID.UUIDString;
+    return self;
+}
 @end
 
 @interface TZPhotoRequestTestPicker : TZImagePickerController
@@ -245,6 +273,64 @@
     }
 }
 
+- (void)testOperationIgnoresDuplicateResultsAndLateProgress {
+    TZTestPhotoKit *stub = [TZTestPhotoKit new];
+    stub.cancelledIDs = [NSMutableSet set];
+    __block NSUInteger completions = 0;
+    TZTestImageRequestOperation *request = [[TZTestImageRequestOperation alloc] initWithAsset:(id)[TZTestPhotoAsset new] completion:^(UIImage *photo, NSDictionary *info, BOOL degraded) {
+        XCTAssertFalse(degraded);
+        completions++;
+    } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
+        XCTFail(@"Progress after completion");
+    }];
+    request.imageManager = [TZPhotoRequestTestManager new];
+    request.imageManager.stub = stub;
+    XCTestExpectation *finished = [self expectationWithDescription:@"Only one final result"];
+    request.completionBlock = ^{ [finished fulfill]; };
+    [request start];
+    stub.sendResult([UIImage new], @{PHImageResultIsDegradedKey: @YES});
+    stub.sendResult(nil, @{PHImageResultIsInCloudKey: @YES});
+    stub.sendData(nil, nil, UIImageOrientationUp, @{});
+    stub.sendData(nil, nil, UIImageOrientationUp, @{});
+    BOOL stop = NO;
+    stub.sendProgress(0.5, nil, &stop, @{});
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    XCTAssertEqual(completions, 1u);
+    XCTAssertTrue(request.finished);
+    request.imageManager.stub = nil;
+}
+
+- (void)testCancellingRunningOperationStopsPhotoKitAndCloudRequests {
+    TZTestPhotoKit *stub = [TZTestPhotoKit new];
+    stub.cancelledIDs = [NSMutableSet set];
+    TZTestImageRequestOperation *request = [[TZTestImageRequestOperation alloc] initWithAsset:(id)[TZTestPhotoAsset new] completion:^(UIImage *photo, NSDictionary *info, BOOL degraded) {
+        XCTFail(@"Cancelled result");
+    } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
+        XCTFail(@"Cancelled progress");
+    }];
+    request.imageManager = [TZPhotoRequestTestManager new];
+    request.imageManager.stub = stub;
+    [request start];
+    stub.sendResult(nil, @{PHImageResultIsInCloudKey: @YES});
+    XCTestExpectation *drained = [self expectationWithDescription:@"Cancelled without waiting for PhotoKit"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [request cancel];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            XCTAssertTrue(request.finished);
+            XCTAssertFalse(request.executing);
+            XCTAssertEqualObjects(stub.cancelledIDs, [NSSet setWithArray:(@[@11, @22])]);
+            BOOL stop = NO;
+            stub.sendProgress(0.5, nil, &stop, @{});
+            stub.sendData(nil, nil, UIImageOrientationUp, @{});
+            dispatch_async(dispatch_get_main_queue(), ^{
+                dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+            });
+        });
+    });
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    request.imageManager.stub = nil;
+}
+
 - (void)testFailedBatchRestoresPickerAndAllowsRetry {
     TZPhotoPickerController *controller = [TZPhotoPickerController new];
     TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:controller];
@@ -303,13 +389,11 @@
     picker.allowPreview = NO;
     picker.selectedAssets = [NSMutableArray array];
     TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
-    model.isSelected = YES;
-    [picker addSelectedModel:model];
     NSOperationQueue *queue = [NSOperationQueue new];
     queue.suspended = YES;
     controller.operationQueue = queue;
     BOOL previousFixOrientation = [TZImageManager manager].shouldFixOrientation;
-    [controller doneButtonClick];
+    [controller finishSelectionWithAutomaticModel:model];
     TZImageRequestOperation *request = (id)queue.operations.firstObject;
     request.completedBlock(nil, @{}, NO);
     XCTAssertFalse(model.isSelected);
@@ -318,6 +402,50 @@
     XCTAssertFalse(controller.isFetchingMedia);
     queue.suspended = NO;
     [TZImageManager manager].shouldFixOrientation = previousFixOrientation;
+}
+
+- (void)testFailureRollsBackOnlyTheAutomaticallyAddedGIF {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:controller];
+    picker.maxImagesCount = 3;
+    picker.allowPreview = NO;
+    picker.selectedAssets = [NSMutableArray array];
+    TZAssetModel *photo = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    TZAssetModel *gif = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhotoGif];
+    photo.isSelected = YES;
+    [picker addSelectedModel:photo];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    queue.suspended = YES;
+    controller.operationQueue = queue;
+    BOOL previousFixOrientation = [TZImageManager manager].shouldFixOrientation;
+    [controller finishSelectionWithAutomaticModel:gif];
+    XCTAssertEqual(picker.selectedModels.count, 2u);
+    TZImageRequestOperation *request = (id)queue.operations.firstObject;
+    request.completedBlock(nil, @{}, NO);
+    XCTAssertFalse(gif.isSelected);
+    XCTAssertTrue(photo.isSelected);
+    XCTAssertEqualObjects(picker.selectedModels, @[photo]);
+    XCTAssertEqualObjects(picker.selectedAssetIds, @[photo.asset.localIdentifier]);
+    queue.suspended = NO;
+    [TZImageManager manager].shouldFixOrientation = previousFixOrientation;
+}
+
+- (void)testPreviewAutoSelectionCanBeUncheckedAfterDone {
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
+    picker.maxImagesCount = 3;
+    picker.autoSelectCurrentWhenDone = YES;
+    picker.selectedAssets = [NSMutableArray array];
+    TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    preview.models = [NSMutableArray arrayWithObject:model];
+    UIButton *checkmark = [UIButton new];
+    [preview setValue:checkmark forKey:@"selectButton"];
+    [preview doneButtonClick];
+    XCTAssertTrue(checkmark.selected);
+    XCTAssertEqualObjects(picker.selectedModels, @[model]);
+    [preview select:checkmark];
+    XCTAssertFalse(checkmark.selected);
+    XCTAssertEqual(picker.selectedModels.count, 0u);
 }
 
 - (void)testPerformanceExample {

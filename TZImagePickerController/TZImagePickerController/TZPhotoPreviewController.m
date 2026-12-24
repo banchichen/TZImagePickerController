@@ -431,7 +431,8 @@
         if ([[TZImageManager manager] isAssetCannotBeSelected:model.asset]) {
             return;
         }
-        [self select:_selectButton refreshCount:NO];
+        // 取图失败时预览页仍可操作，勾选状态和数量要与已选模型一致。
+        [self select:_selectButton refreshCount:_tzImagePickerVc.showSelectBtn];
     }
     NSIndexPath *indexPath = [NSIndexPath indexPathForItem:self.currentIndex inSection:0];
     TZPhotoPreviewCell *cell = (TZPhotoPreviewCell *)[_collectionView cellForItemAtIndexPath:indexPath];

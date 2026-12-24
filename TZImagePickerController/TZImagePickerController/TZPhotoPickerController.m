@@ -490,10 +490,19 @@ static CGFloat itemMargin = 5;
 }
 
 - (void)doneButtonClick {
+    [self finishSelectionWithAutomaticModel:nil];
+}
+
+- (void)finishSelectionWithAutomaticModel:(TZAssetModel *)automaticModel {
     if (self.isFetchingMedia) return;
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+    if (automaticModel) {
+        automaticModel.isSelected = YES;
+        [tzImagePickerVc addSelectedModel:automaticModel];
+    }
     // 1.6.8 判断是否满足最小必选张数的限制
     if (tzImagePickerVc.minImagesCount && tzImagePickerVc.selectedModels.count < tzImagePickerVc.minImagesCount) {
+        [self undoAutomaticSelection:automaticModel];
         NSString *title = [NSString stringWithFormat:[NSBundle tz_localizedStringForKey:@"Select a minimum of %zd photos"], tzImagePickerVc.minImagesCount];
         [tzImagePickerVc showAlertWithTitle:title];
         return;
@@ -533,7 +542,7 @@ static CGFloat itemMargin = 5;
                 photo = [[TZImageManager manager] scaleImage:photo toSize:CGSizeMake(tzImagePickerVc.photoWidth, (int)(tzImagePickerVc.photoWidth * photo.size.height / photo.size.width))];
             }
             if (!photo) {
-                [self failFetchingModel:model atIndex:i syncAlert:alertView];
+                [self failFetchingAtIndex:i automaticModel:automaticModel syncAlert:alertView];
                 return;
             }
             photos[i] = photo;
@@ -556,17 +565,25 @@ static CGFloat itemMargin = 5;
     }
 }
 
-- (void)failFetchingModel:(TZAssetModel *)model atIndex:(NSInteger)index syncAlert:(UIAlertController *)alertView {
+- (void)undoAutomaticSelection:(TZAssetModel *)model {
+    if (!model) return;
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    model.isSelected = NO;
+    [picker removeSelectedModel:model];
+    [self refreshBottomToolBarStatus];
+    [self.collectionView reloadData];
+}
+
+- (void)failFetchingAtIndex:(NSInteger)index automaticModel:(TZAssetModel *)automaticModel syncAlert:(UIAlertController *)alertView {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     // 整批失败，不返回部分结果，也不让旧请求影响下一次选择。
     [self.operationQueue cancelAllOperations];
     [self finishFetchingMedia];
-    if (tzImagePickerVc.maxImagesCount == 1 && (!tzImagePickerVc.allowPreview || !tzImagePickerVc.showSelectBtn)) {
-        // 自动选中的照片没有取消勾选入口，允许用户直接重新选择。
-        model.isSelected = NO;
-        [tzImagePickerVc removeSelectedModel:model];
-        [self refreshBottomToolBarStatus];
+    // 无预览时点选 GIF 或视频也可能触发自动完成，只撤销本次自动加入的项。
+    if (!automaticModel && tzImagePickerVc.maxImagesCount == 1 && !tzImagePickerVc.showSelectBtn) {
+        automaticModel = tzImagePickerVc.selectedModels.firstObject;
     }
+    [self undoAutomaticSelection:automaticModel];
     NSString *title = [NSString stringWithFormat:[NSBundle tz_localizedStringForKey:@"Could not load photo %zd. Try again or change your selection."], index + 1];
     if (alertView.presentingViewController) {
         alertView.title = title;
@@ -726,9 +743,7 @@ static CGFloat itemMargin = 5;
                         shouldDone = YES;
                     }
                     if (shouldDone) {
-                        model.isSelected = YES;
-                        [tzImagePickerVc addSelectedModel:model];
-                        [strongSelf doneButtonClick];
+                        [strongSelf finishSelectionWithAutomaticModel:model];
                         return;
                     }
                 }
