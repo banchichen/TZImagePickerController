@@ -12,7 +12,18 @@
 
 @interface TZPhotoPickerController (ScrollTests)
 @property (nonatomic, strong) TZCollectionView *collectionView;
+- (void)applyModels:(NSArray<TZAssetModel *> *)models forAlbum:(TZAlbumModel *)album generation:(NSUInteger)generation;
 - (void)scrollCollectionViewToBottom;
+@end
+
+@interface TZFetchTestController : TZPhotoPickerController
+@property (nonatomic, copy) void (^onGridRefresh)(NSArray<TZAssetModel *> *models);
+@end
+
+@implementation TZFetchTestController
+- (void)configCollectionView {
+    self.onGridRefresh([self valueForKey:@"models"]);
+}
 @end
 
 @interface TZScrollTestCollectionView : TZCollectionView
@@ -48,6 +59,36 @@
 - (void)tearDown {
     // Put teardown code here. This method is called after the invocation of each test method in the class.
     [super tearDown];
+}
+
+- (void)testOnlyLatestFetchUpdatesGridOnMainQueue {
+    TZFetchTestController *controller = [TZFetchTestController new];
+    TZAlbumModel *latestAlbum = [TZAlbumModel new];
+    NSArray *latestModels = @[[TZAssetModel new]];
+    [controller setValue:@2 forKey:@"assetFetchGeneration"];
+    __block NSUInteger refreshCount = 0;
+    controller.onGridRefresh = ^(NSArray<TZAssetModel *> *models) {
+        XCTAssertTrue(NSThread.isMainThread);
+        XCTAssertEqualObjects(models, latestModels);
+        refreshCount++;
+    };
+
+    // Finish the newest fetch first, then deliver the stale result before the main queue drains.
+    XCTestExpectation *drained = [self expectationWithDescription:@"Both fetch results processed"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [controller applyModels:latestModels forAlbum:latestAlbum generation:2];
+        XCTAssertNil([controller valueForKey:@"models"]);
+        [controller applyModels:@[[TZAssetModel new]] forAlbum:[TZAlbumModel new] generation:1];
+        XCTAssertNil([controller valueForKey:@"models"]);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            XCTAssertEqual(refreshCount, 1u);
+            XCTAssertEqual(controller.model, latestAlbum);
+            XCTAssertEqualObjects([controller valueForKey:@"models"], latestModels);
+            [drained fulfill];
+        });
+    });
+    [self waitForExpectationsWithTimeout:2 handler:nil];
 }
 
 - (void)testDelayedScrollUsesDisplayedItemCount {
