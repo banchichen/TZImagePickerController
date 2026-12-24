@@ -6,14 +6,8 @@
 //  Copyright © 2018 谭真. All rights reserved.
 //
 
-#import "TZImageRequestOperation.h"
-#import "TZImageManager.h"
-
-@interface TZImageManager (TZOperationRequests)
-- (PHImageManager *)photoKitManager;
-- (CGFloat)tz_fullScreenWidth;
-- (PHImageRequestID)tz_getPhotoWithAsset:(PHAsset *)asset photoWidth:(CGFloat)photoWidth completion:(void (^)(UIImage *photo,NSDictionary *info,BOOL isDegraded))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler networkAccessAllowed:(BOOL)networkAccessAllowed cloudRequestHandler:(void (^)(PHImageRequestID))cloudRequestHandler;
-@end
+#import "../Private/TZImageRequestOperation+Batch.h"
+#import "../Private/TZImageManager+Private.h"
 
 @interface TZImageRequestOperation ()
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *requestIDs;
@@ -124,6 +118,59 @@
 
 - (BOOL)isAsynchronous {
     return YES;
+}
+
+@end
+
+@implementation TZImageRequestOperation (Batch)
+
++ (void)requestPhotosForAssets:(NSArray<PHAsset *> *)assets
+                       onQueue:(NSOperationQueue *)queue
+                  scaleToWidth:(CGFloat)width
+                       syncing:(void (^)(void))syncing
+                     completed:(void (^)(NSArray<UIImage *> *photos, NSArray<NSDictionary *> *infos))completed
+                        failed:(void (^)(NSInteger index))failed {
+    NSAssert(NSThread.isMainThread, @"Submit photo batches on the main thread");
+    if (!assets.count) {
+        completed(@[], @[]);
+        return;
+    }
+
+    [TZImageManager manager].shouldFixOrientation = YES;
+    __block NSUInteger remaining = assets.count;
+    __block BOOL reportedSync = NO;
+    NSMutableArray *photos = [NSMutableArray arrayWithCapacity:remaining];
+    NSMutableArray *infos = [NSMutableArray arrayWithCapacity:remaining];
+    for (NSUInteger i = 0; i < remaining; i++) {
+        [photos addObject:NSNull.null];
+        [infos addObject:@{}];
+    }
+
+    // 单个操作在主队列交付最终结果和进度，批次的状态也只在这里更新。
+    [assets enumerateObjectsUsingBlock:^(PHAsset *asset, NSUInteger index, BOOL *stop) {
+        TZImageRequestOperation *operation = [[self alloc] initWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+            if (!remaining) return;
+            if (photo && width > 0 && photo.size.width > width) {
+                CGFloat height = floor(width * photo.size.height / photo.size.width);
+                photo = [[TZImageManager manager] scaleImage:photo toSize:CGSizeMake(width, height)];
+            }
+            if (!photo) {
+                remaining = 0;
+                [queue cancelAllOperations];
+                failed(index);
+                return;
+            }
+            photos[index] = photo;
+            if (info) infos[index] = info;
+            if (--remaining == 0) completed(photos, infos);
+        } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
+            if (remaining && progress < 1 && !reportedSync) {
+                reportedSync = YES;
+                syncing();
+            }
+        }];
+        [queue addOperation:operation];
+    }];
 }
 
 @end

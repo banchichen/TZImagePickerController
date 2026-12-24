@@ -6,15 +6,13 @@
 //  Copyright © 2016年 谭真. All rights reserved.
 //
 
-#import "TZImageManager.h"
+#import "../Private/TZImageManager+Private.h"
 #import "TZAssetModel.h"
 #import "TZImagePickerController.h"
 #import <MobileCoreServices/MobileCoreServices.h>
 
-@interface TZImageManager ()
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-@end
 
 @implementation TZImageManager
 
@@ -395,7 +393,12 @@ static dispatch_once_t onceToken;
     return [self tz_getPhotoWithAsset:asset photoWidth:photoWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed cloudRequestHandler:nil];
 }
 
-- (PHImageRequestID)tz_getPhotoWithAsset:(PHAsset *)asset photoWidth:(CGFloat)photoWidth completion:(void (^)(UIImage *photo,NSDictionary *info,BOOL isDegraded))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler networkAccessAllowed:(BOOL)networkAccessAllowed cloudRequestHandler:(void (^)(PHImageRequestID))cloudRequestHandler {
+- (PHImageRequestID)tz_getPhotoWithAsset:(PHAsset *)asset
+                              photoWidth:(CGFloat)photoWidth
+                              completion:(void (^)(UIImage *photo, NSDictionary *info, BOOL isDegraded))completion
+                         progressHandler:(PHAssetImageProgressHandler)progressHandler
+                    networkAccessAllowed:(BOOL)networkAccessAllowed
+                     cloudRequestHandler:(void (^)(PHImageRequestID requestID))cloudRequestHandler {
     CGSize imageSize;
     if (photoWidth < TZScreenWidth && photoWidth < _photoPreviewMaxWidth) {
         imageSize = AssetGridThumbnailSize;

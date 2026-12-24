@@ -12,18 +12,13 @@
 #import "TZAssetCell.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
-#import "TZImageManager.h"
+#import "../Private/TZImageManager+Private.h"
 #import "TZVideoPlayerController.h"
 #import "TZGifPhotoPreviewController.h"
 #import <MobileCoreServices/MobileCoreServices.h>
-#import "TZImageRequestOperation.h"
+#import "../Private/TZImageRequestOperation+Batch.h"
 #import "TZAuthLimitedFooterTipView.h"
 #import <PhotosUI/PhotosUI.h>
-
-// 内部查询允许返回 nil，公开的成功回调仍然只传递有效相册。
-@interface TZImageManager (TZCameraRollLookup)
-- (nullable TZAlbumModel *)tz_cameraRollAlbumWithFetchAssets:(BOOL)needFetchAssets;
-@end
 
 @interface TZPhotoPickerController ()<UICollectionViewDataSource,UICollectionViewDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate, PHPhotoLibraryChangeObserver> {
     NSMutableArray *_models;
@@ -511,57 +506,54 @@ static CGFloat itemMargin = 5;
     [tzImagePickerVc showProgressHUD];
     _doneButton.enabled = NO;
     self.isFetchingMedia = YES;
-    NSArray<TZAssetModel *> *models = [tzImagePickerVc.selectedModels copy];
-    NSMutableArray *assets = [NSMutableArray arrayWithCapacity:models.count];
-    for (TZAssetModel *model in models) {
+    NSMutableArray<PHAsset *> *assets = [NSMutableArray arrayWithCapacity:tzImagePickerVc.selectedModels.count];
+    for (TZAssetModel *model in tzImagePickerVc.selectedModels) {
         [assets addObject:model.asset];
     }
     if (tzImagePickerVc.onlyReturnAsset) {
         [self didGetAllPhotos:nil assets:assets infoArr:nil];
         return;
     }
-    if (!models.count) {
-        [self didGetAllPhotos:@[] assets:assets infoArr:@[]];
-        return;
-    }
+    [self fetchSelectedAssets:assets automaticModel:automaticModel];
+}
 
-    __block NSUInteger remaining = models.count;
-    NSMutableArray *photos = [NSMutableArray arrayWithCapacity:remaining];
-    NSMutableArray *infoArr = [NSMutableArray arrayWithCapacity:remaining];
-    for (NSUInteger i = 0; i < remaining; i++) {
-        [photos addObject:NSNull.null];
-        [infoArr addObject:@{}];
-    }
-
-    [TZImageManager manager].shouldFixOrientation = YES;
-    __block UIAlertController *alertView;
-    for (NSInteger i = 0; i < assets.count; i++) {
-        TZAssetModel *model = models[i];
-        TZImageRequestOperation *operation = [[TZImageRequestOperation alloc] initWithAsset:model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-            if (photo && ![TZImagePickerConfig sharedInstance].notScaleImage) {
-                photo = [[TZImageManager manager] scaleImage:photo toSize:CGSizeMake(tzImagePickerVc.photoWidth, (int)(tzImagePickerVc.photoWidth * photo.size.height / photo.size.width))];
-            }
-            if (!photo) {
-                [self failFetchingAtIndex:i automaticModel:automaticModel syncAlert:alertView];
-                return;
-            }
-            photos[i] = photo;
-            if (info) infoArr[i] = info;
-            if (--remaining > 0) return;
-
-            if (alertView.presentingViewController) {
-                [alertView dismissViewControllerAnimated:YES completion:^{
-                    [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
-                }];
+- (void)fetchSelectedAssets:(NSArray<PHAsset *> *)assets automaticModel:(TZAssetModel *)automaticModel {
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    CGFloat width = [TZImagePickerConfig sharedInstance].notScaleImage ? 0 : picker.photoWidth;
+    __block UIAlertController *syncAlert;
+    [TZImageRequestOperation requestPhotosForAssets:assets onQueue:self.operationQueue scaleToWidth:width syncing:^{
+        syncAlert = [picker showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
+    } completed:^(NSArray *photos, NSArray *infos) {
+        [self afterSyncAlertTransition:syncAlert perform:^{
+            void (^finish)(void) = ^{
+                [self didGetAllPhotos:photos assets:assets infoArr:infos];
+            };
+            if (syncAlert.presentingViewController) {
+                [syncAlert dismissViewControllerAnimated:YES completion:finish];
             } else {
-                [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
-            }
-        } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
-            if (progress < 1 && !alertView) {
-                alertView = [tzImagePickerVc showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
+                finish();
             }
         }];
-        [self.operationQueue addOperation:operation];
+    } failed:^(NSInteger index) {
+        [self afterSyncAlertTransition:syncAlert perform:^{
+            [self failFetchingAtIndex:index automaticModel:automaticModel syncAlert:syncAlert];
+        }];
+    }];
+}
+
+- (void)afterSyncAlertTransition:(UIAlertController *)alert perform:(void (^)(void))action {
+    if (!alert.isBeingDismissed && !alert.isBeingPresented) {
+        action();
+        return;
+    }
+    // 关闭动画期间 presentingViewController 仍然存在，转场结束后再决定复用还是新建弹窗。
+    id<UIViewControllerTransitionCoordinator> coordinator = alert.transitionCoordinator ?: alert.presentingViewController.transitionCoordinator;
+    if (coordinator) {
+        [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            dispatch_async(dispatch_get_main_queue(), action);
+        }];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), action);
     }
 }
 
@@ -576,8 +568,6 @@ static CGFloat itemMargin = 5;
 
 - (void)failFetchingAtIndex:(NSInteger)index automaticModel:(TZAssetModel *)automaticModel syncAlert:(UIAlertController *)alertView {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
-    // 整批失败，不返回部分结果，也不让旧请求影响下一次选择。
-    [self.operationQueue cancelAllOperations];
     [self finishFetchingMedia];
     // 无预览时点选 GIF 或视频也可能触发自动完成，只撤销本次自动加入的项。
     if (!automaticModel && tzImagePickerVc.maxImagesCount == 1 && !tzImagePickerVc.showSelectBtn) {

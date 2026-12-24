@@ -19,6 +19,7 @@ let package = Package(
             path: ".",
             sources: [
                 "TZImagePickerController/TZImagePickerController",
+                "TZImagePickerController/Private",
                 "TZImagePickerController/Location"
             ],
             resources: [

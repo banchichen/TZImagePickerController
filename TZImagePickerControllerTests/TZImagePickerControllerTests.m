@@ -494,6 +494,77 @@
     XCTAssertTrue(model.isSelected);
 }
 
+- (void)testFailureDuringCloudAlertDismissalPresentsError {
+    [self completeDuringCloudAlertDismissalWithPhoto:nil];
+}
+
+- (void)testSuccessDuringCloudAlertDismissalFinishesOnce {
+    [self completeDuringCloudAlertDismissalWithPhoto:[UIImage new]];
+}
+
+- (void)completeDuringCloudAlertDismissalWithPhoto:(UIImage *)photo {
+    BOOL previousFixOrientation = [TZImageManager manager].shouldFixOrientation;
+    UIViewController *host = UIApplication.sharedApplication.delegate.window.rootViewController;
+    UIViewController *root = [UIViewController new];
+    TZImagePickerController *picker = [[TZImagePickerController alloc] initWithRootViewController:root];
+    picker.autoDismiss = NO;
+    picker.maxImagesCount = 2;
+    TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    picker.selectedModels = [NSMutableArray arrayWithObject:model];
+    __block NSUInteger successes = 0;
+    picker.didFinishPickingPhotosHandle = ^(NSArray *photos, NSArray *assets, BOOL original) {
+        successes++;
+        XCTAssertEqual(photos.firstObject, photo);
+    };
+    XCTestExpectation *presented = [self expectationWithDescription:@"Picker presented"];
+    [host presentViewController:picker animated:NO completion:^{ [presented fulfill]; }];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    // Use real UIKit transitions and drive only the PhotoKit results manually.
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    [root addChildViewController:controller];
+    [controller didMoveToParentViewController:root];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    queue.suspended = YES;
+    controller.operationQueue = queue;
+    [self addTeardownBlock:^{
+        [queue cancelAllOperations];
+        queue.suspended = NO;
+        [host dismissViewControllerAnimated:NO completion:nil];
+        [TZImageManager manager].shouldFixOrientation = previousFixOrientation;
+    }];
+    [controller doneButtonClick];
+    TZImageRequestOperation *request = (id)queue.operations.firstObject;
+    BOOL stop = NO;
+    request.progressBlock(0.3, [NSError errorWithDomain:NSURLErrorDomain code:0 userInfo:nil], &stop, @{});
+    UIAlertController *sync = (id)picker.presentedViewController;
+    XCTAssertNotNil(sync);
+    NSPredicate *visible = [NSPredicate predicateWithBlock:^BOOL(UIViewController *alert, NSDictionary *bindings) {
+        return alert.viewIfLoaded.window != nil && !alert.isBeingPresented;
+    }];
+    [self expectationForPredicate:visible evaluatedWithObject:sync handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    [sync dismissViewControllerAnimated:YES completion:nil];
+    XCTAssertTrue(sync.isBeingDismissed);
+    XCTAssertNotNil(sync.presentingViewController);
+    request.completedBlock(photo, @{}, NO);
+    NSPredicate *settled = [NSPredicate predicateWithBlock:^BOOL(UIViewController *presenter, NSDictionary *bindings) {
+        UIViewController *alert = presenter.presentedViewController;
+        if (photo) return !alert && successes == 1;
+        return alert && alert != sync && [visible evaluateWithObject:alert];
+    }];
+    [self expectationForPredicate:settled evaluatedWithObject:picker handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertFalse(controller.isFetchingMedia);
+    XCTAssertEqual(successes, photo ? 1u : 0u);
+    if (!photo) {
+        NSString *format = [NSBundle tz_localizedStringForKey:@"Could not load photo %zd. Try again or change your selection."];
+        NSString *expectedTitle = [NSString stringWithFormat:format, (NSInteger)1];
+        XCTAssertEqualObjects(picker.presentedViewController.title, expectedTitle);
+    }
+}
+
 - (void)testPerformanceExample {
     // This is an example of a performance test case.
     [self measureBlock:^{
