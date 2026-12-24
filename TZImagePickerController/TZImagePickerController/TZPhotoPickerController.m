@@ -490,6 +490,7 @@ static CGFloat itemMargin = 5;
 }
 
 - (void)doneButtonClick {
+    if (self.isFetchingMedia) return;
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     // 1.6.8 判断是否满足最小必选张数的限制
     if (tzImagePickerVc.minImagesCount && tzImagePickerVc.selectedModels.count < tzImagePickerVc.minImagesCount) {
@@ -501,70 +502,89 @@ static CGFloat itemMargin = 5;
     [tzImagePickerVc showProgressHUD];
     _doneButton.enabled = NO;
     self.isFetchingMedia = YES;
-    NSMutableArray *assets = [NSMutableArray array];
-    NSMutableArray *photos;
-    NSMutableArray *infoArr;
-    if (tzImagePickerVc.onlyReturnAsset) { // not fetch image
-        for (NSInteger i = 0; i < tzImagePickerVc.selectedModels.count; i++) {
-            TZAssetModel *model = tzImagePickerVc.selectedModels[i];
-            [assets addObject:model.asset];
-        }
-    } else { // fetch image
-        photos = [NSMutableArray array];
-        infoArr = [NSMutableArray array];
-        for (NSInteger i = 0; i < tzImagePickerVc.selectedModels.count; i++) { [photos addObject:@1];[assets addObject:@1];[infoArr addObject:@1]; }
-        
-        __block BOOL havenotShowAlert = YES;
-        [TZImageManager manager].shouldFixOrientation = YES;
-        __block UIAlertController *alertView;
-        for (NSInteger i = 0; i < tzImagePickerVc.selectedModels.count; i++) {
-            TZAssetModel *model = tzImagePickerVc.selectedModels[i];
-            TZImageRequestOperation *operation = [[TZImageRequestOperation alloc] initWithAsset:model.asset completion:^(UIImage * _Nonnull photo, NSDictionary * _Nonnull info, BOOL isDegraded) {
-                if (isDegraded) return;
-                if (photo) {
-                    if (![TZImagePickerConfig sharedInstance].notScaleImage) {
-                        photo = [[TZImageManager manager] scaleImage:photo toSize:CGSizeMake(tzImagePickerVc.photoWidth, (int)(tzImagePickerVc.photoWidth * photo.size.height / photo.size.width))];
-                    }
-                    [photos replaceObjectAtIndex:i withObject:photo];
-                }
-                if (info)  [infoArr replaceObjectAtIndex:i withObject:info];
-                [assets replaceObjectAtIndex:i withObject:model.asset];
-                
-                for (id item in photos) { if ([item isKindOfClass:[NSNumber class]]) return; }
-                
-                if (havenotShowAlert && alertView) {
-                    [alertView dismissViewControllerAnimated:YES completion:^{
-                        alertView = nil;
-                        [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
-                    }];
-                } else {
-                    [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
-                }
-            } progressHandler:^(double progress, NSError * _Nonnull error, BOOL * _Nonnull stop, NSDictionary * _Nonnull info) {
-                // 如果图片正在从iCloud同步中,提醒用户
-                if (progress < 1 && havenotShowAlert && !alertView) {
-                    alertView = [tzImagePickerVc showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
-                    havenotShowAlert = NO;
-                    return;
-                }
-                if (progress >= 1) {
-                    havenotShowAlert = YES;
-                }
-            }];
-            [self.operationQueue addOperation:operation];
-        }
+    NSArray<TZAssetModel *> *models = [tzImagePickerVc.selectedModels copy];
+    NSMutableArray *assets = [NSMutableArray arrayWithCapacity:models.count];
+    for (TZAssetModel *model in models) {
+        [assets addObject:model.asset];
     }
-    if (tzImagePickerVc.selectedModels.count <= 0 || tzImagePickerVc.onlyReturnAsset) {
-        [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
+    if (tzImagePickerVc.onlyReturnAsset) {
+        [self didGetAllPhotos:nil assets:assets infoArr:nil];
+        return;
+    }
+    if (!models.count) {
+        [self didGetAllPhotos:@[] assets:assets infoArr:@[]];
+        return;
+    }
+
+    __block NSUInteger remaining = models.count;
+    NSMutableArray *photos = [NSMutableArray arrayWithCapacity:remaining];
+    NSMutableArray *infoArr = [NSMutableArray arrayWithCapacity:remaining];
+    for (NSUInteger i = 0; i < remaining; i++) {
+        [photos addObject:NSNull.null];
+        [infoArr addObject:@{}];
+    }
+
+    [TZImageManager manager].shouldFixOrientation = YES;
+    __block UIAlertController *alertView;
+    for (NSInteger i = 0; i < assets.count; i++) {
+        TZAssetModel *model = models[i];
+        TZImageRequestOperation *operation = [[TZImageRequestOperation alloc] initWithAsset:model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+            if (photo && ![TZImagePickerConfig sharedInstance].notScaleImage) {
+                photo = [[TZImageManager manager] scaleImage:photo toSize:CGSizeMake(tzImagePickerVc.photoWidth, (int)(tzImagePickerVc.photoWidth * photo.size.height / photo.size.width))];
+            }
+            if (!photo) {
+                [self failFetchingModel:model atIndex:i syncAlert:alertView];
+                return;
+            }
+            photos[i] = photo;
+            if (info) infoArr[i] = info;
+            if (--remaining > 0) return;
+
+            if (alertView.presentingViewController) {
+                [alertView dismissViewControllerAnimated:YES completion:^{
+                    [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
+                }];
+            } else {
+                [self didGetAllPhotos:photos assets:assets infoArr:infoArr];
+            }
+        } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
+            if (progress < 1 && !alertView) {
+                alertView = [tzImagePickerVc showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
+            }
+        }];
+        [self.operationQueue addOperation:operation];
     }
 }
 
-- (void)didGetAllPhotos:(NSArray *)photos assets:(NSArray *)assets infoArr:(NSArray *)infoArr {
+- (void)failFetchingModel:(TZAssetModel *)model atIndex:(NSInteger)index syncAlert:(UIAlertController *)alertView {
+    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+    // 整批失败，不返回部分结果，也不让旧请求影响下一次选择。
+    [self.operationQueue cancelAllOperations];
+    [self finishFetchingMedia];
+    if (tzImagePickerVc.maxImagesCount == 1 && (!tzImagePickerVc.allowPreview || !tzImagePickerVc.showSelectBtn)) {
+        // 自动选中的照片没有取消勾选入口，允许用户直接重新选择。
+        model.isSelected = NO;
+        [tzImagePickerVc removeSelectedModel:model];
+        [self refreshBottomToolBarStatus];
+    }
+    NSString *title = [NSString stringWithFormat:[NSBundle tz_localizedStringForKey:@"Could not load photo %zd. Try again or change your selection."], index + 1];
+    if (alertView.presentingViewController) {
+        alertView.title = title;
+    } else {
+        [tzImagePickerVc showAlertWithTitle:title];
+    }
+}
+
+- (void)finishFetchingMedia {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     [tzImagePickerVc hideProgressHUD];
     _doneButton.enabled = YES;
     self.isFetchingMedia = NO;
+}
 
+- (void)didGetAllPhotos:(NSArray *)photos assets:(NSArray *)assets infoArr:(NSArray *)infoArr {
+    [self finishFetchingMedia];
+    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     if (tzImagePickerVc.autoDismiss) {
         [self.navigationController dismissViewControllerAnimated:YES completion:^{
             [self callDelegateMethodWithPhotos:photos assets:assets infoArr:infoArr];
@@ -1025,7 +1045,7 @@ static CGFloat itemMargin = 5;
     __weak typeof(self) weakSelf = self;
     __weak typeof(tzImagePickerVc) weakImagePickerVc= tzImagePickerVc;
     [[TZImageManager manager] getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        if (isDegraded) return;
+        if (isDegraded || !photo) return;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         __strong typeof(weakImagePickerVc) strongImagePickerVc = weakImagePickerVc;
         if (isSelect) {

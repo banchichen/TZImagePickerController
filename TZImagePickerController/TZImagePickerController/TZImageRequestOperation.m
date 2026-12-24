@@ -25,21 +25,26 @@
 }
 
 - (void)start {
+    if (self.isCancelled) {
+        [self done];
+        return;
+    }
     self.executing = YES;
+    __block BOOL receivedFinalResult = NO;
     [[TZImageManager manager] getPhotoWithAsset:self.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!isDegraded) {
-                if (self.completedBlock) {
-                    self.completedBlock(photo, info, isDegraded);
-                }
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self done];
-                });
+            if (isDegraded || receivedFinalResult) return;
+            receivedFinalResult = YES;
+            if (!self.isCancelled && self.completedBlock) {
+                self.completedBlock(photo, info, NO);
             }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self done];
+            });
         });
     } progressHandler:^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.progressBlock) {
+            if (!self.isCancelled && !receivedFinalResult && self.progressBlock) {
                 self.progressBlock(progress, error, stop, info);
             }
         });

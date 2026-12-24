@@ -694,7 +694,7 @@
     __weak typeof(self) weakSelf = self;
     __weak typeof(tzImagePickerVc) weakImagePickerVc= tzImagePickerVc;
     [[TZImageManager manager] getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        if (isDegraded) return;
+        if (isDegraded || !photo) return;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         __strong typeof(weakImagePickerVc) strongImagePickerVc = weakImagePickerVc;
         if (isSelect) {

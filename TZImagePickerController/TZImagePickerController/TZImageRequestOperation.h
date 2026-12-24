@@ -13,7 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface TZImageRequestOperation : NSOperation
 
-typedef void(^TZImageRequestCompletedBlock)(UIImage *photo, NSDictionary *info, BOOL isDegraded);
+typedef void(^TZImageRequestCompletedBlock)(UIImage * _Nullable photo, NSDictionary * _Nullable info, BOOL isDegraded);
 typedef void(^TZImageRequestProgressBlock)(double progress, NSError *error, BOOL *stop, NSDictionary *info);
 
 @property (nonatomic, copy, nullable) TZImageRequestCompletedBlock completedBlock;
