@@ -16,6 +16,7 @@
 @property (nonatomic, assign) BOOL isFetchingMedia;
 - (void)doneButtonClick;
 - (void)finishSelectionWithAutomaticModel:(TZAssetModel *)model;
+- (void)addPHAsset:(PHAsset *)asset;
 @end
 
 @interface TZPhotoPreviewController (PhotoRequestTests)
@@ -74,6 +75,8 @@
 @end
 
 @implementation TZTestPhotoAsset
+- (PHAssetMediaType)mediaType { return PHAssetMediaTypeImage; }
+- (NSString *)filename { return @"photo.jpg"; }
 - (NSUInteger)pixelWidth { return 800; }
 - (NSUInteger)pixelHeight { return 600; }
 - (instancetype)init {
@@ -400,6 +403,31 @@
     XCTAssertEqual(picker.selectedModels.count, 0u);
     XCTAssertEqual(picker.selectedAssetIds.count, 0u);
     XCTAssertFalse(controller.isFetchingMedia);
+    queue.suspended = NO;
+    [TZImageManager manager].shouldFixOrientation = previousFixOrientation;
+}
+
+- (void)testFailedCameraSelectionFreesSingleSelectionSlot {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:controller];
+    picker.maxImagesCount = 1;
+    picker.showSelectBtn = YES;
+    picker.allowPreview = YES;
+    picker.selectedAssets = [NSMutableArray array];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    queue.suspended = YES;
+    controller.operationQueue = queue;
+    BOOL previousFixOrientation = [TZImageManager manager].shouldFixOrientation;
+    [controller addPHAsset:(id)[TZTestPhotoAsset new]];
+    XCTAssertEqual(picker.selectedModels.count, 1u);
+    TZImageRequestOperation *request = (id)queue.operations.firstObject;
+    request.completedBlock(nil, @{}, NO);
+    XCTAssertEqual(picker.selectedModels.count, 0u);
+    XCTAssertEqual(picker.selectedAssetIds.count, 0u);
+    PHAsset *replacement = (id)[TZTestPhotoAsset new];
+    [controller addPHAsset:replacement];
+    XCTAssertEqual(picker.selectedModels.firstObject.asset, replacement);
+    [queue cancelAllOperations];
     queue.suspended = NO;
     [TZImageManager manager].shouldFixOrientation = previousFixOrientation;
 }
