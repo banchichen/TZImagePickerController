@@ -566,7 +566,7 @@
     view.imageManager.stub = nil;
 }
 
-- (void)testFailedOrReusedGIFPosterDoesNotStartOriginalRequest {
+- (void)testGIFPlaybackRequiresCurrentPoster {
     TZTestPreviewView *view = [[TZTestPreviewView alloc] initWithFrame:CGRectMake(0, 0, 100, 100)];
     view.imageManager = [TZPhotoRequestTestManager new];
     TZTestPhotoKit *stub = [TZTestPhotoKit new];
@@ -578,6 +578,9 @@
     stub.sendResult(nil, @{PHImageErrorKey: [NSError errorWithDomain:@"Test" code:1 userInfo:nil]});
     XCTAssertNil(view.imageView.image);
     XCTAssertEqual(view.imageManager.originalRequests, 0u);
+    view.model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhotoGif];
+    stub.sendResult([UIImage systemImageNamed:@"photo"], @{});
+    XCTAssertEqual(view.imageManager.originalRequests, 1u);
     view.imageManager.stub = nil;
 }
 
@@ -599,6 +602,14 @@
 }
 
 - (void)testCropLayoutKeepsPendingRequestAndRejectsStaleResult {
+    [self verifyPendingCropForType:TZAssetModelMediaTypePhoto];
+}
+
+- (void)testGIFCropWaitsForFinalStaticImage {
+    [self verifyPendingCropForType:TZAssetModelMediaTypePhotoGif];
+}
+
+- (void)verifyPendingCropForType:(TZAssetModelMediaType)type {
     TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
     TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:preview];
     picker.selectedAssets = [NSMutableArray array];
@@ -618,7 +629,7 @@
     [preview.view addSubview:view];
     [view layoutIfNeeded];
     PHAsset *asset = (id)[TZTestPhotoAsset new];
-    TZAssetModel *model = [TZAssetModel modelWithAsset:asset type:TZAssetModelMediaTypePhoto];
+    TZAssetModel *model = [TZAssetModel modelWithAsset:asset type:type];
     preview.models = [NSMutableArray arrayWithObject:model];
     __block NSUInteger completions = 0;
     preview.doneButtonClickBlockCropMode = ^(UIImage *image, id result) {
@@ -630,9 +641,18 @@
     view.asset = asset;
     void (^stale)(UIImage *, NSDictionary *) = stub.sendResult;
     stub.sendResult(nil, @{PHImageResultIsInCloudKey: @YES});
-    view.asset = asset;
-    view.tz_imageRequest.state = TZPreviewImageSyncing;
+    collection.cell.allowCrop = picker.allowCrop;
+    collection.cell.model = model;
+    if (type == TZAssetModelMediaTypePhoto) {
+        view.tz_imageRequest.state = TZPreviewImageSyncing;
+    }
+    UIImage *thumbnail = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(8, 8)] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [context fillRect:CGRectMake(0, 0, 8, 8)];
+    }];
+    stub.sendResult(thumbnail, @{PHImageResultIsDegradedKey: @YES});
     [preview doneButtonClick];
+    XCTAssertEqual(completions, 0u, @"Done must not crop the thumbnail");
+    XCTAssertEqual(view.imageManager.originalRequests, 0u);
     NSUInteger reloads = collection.reloads;
     [preview viewDidLayoutSubviews];
     XCTAssertEqual(collection.reloads, reloads);
@@ -642,7 +662,7 @@
         [context fillRect:CGRectMake(0, 0, 100, 100)];
     }];
     stale(photo, @{});
-    XCTAssertNil(view.imageView.image);
+    XCTAssertEqual(view.imageView.image, thumbnail);
     XCTAssertEqual(completions, 0u);
     XCTestExpectation *finished = [self expectationWithDescription:@"Current preview finished on main"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -652,6 +672,7 @@
     });
     [self waitForExpectationsWithTimeout:2 handler:nil];
     XCTAssertEqual(completions, 1u);
+    XCTAssertEqual(view.imageView.image, photo);
     XCTAssertEqualObjects(stub.cancelledIDs, [NSSet setWithArray:(@[@11, @22])]);
     view.imageManager.stub = nil;
 }

@@ -180,7 +180,7 @@
     _model = model;
     self.isRequestingGIF = NO;
     [_scrollView setZoomScale:1.0 animated:NO];
-    if (model.type == TZAssetModelMediaTypePhotoGif) {
+    if (model.type == TZAssetModelMediaTypePhotoGif && !self.allowCrop) {
         // 先显示缩略图
         [self cancelImageRequest];
         self.imageView.image = nil;
