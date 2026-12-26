@@ -6,15 +6,13 @@
 //  Copyright © 2016年 谭真. All rights reserved.
 //
 
-#import "TZImageManager.h"
+#import "../Private/TZImageManager+Private.h"
 #import "TZAssetModel.h"
 #import "TZImagePickerController.h"
 #import <MobileCoreServices/MobileCoreServices.h>
 
-@interface TZImageManager ()
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-@end
 
 @implementation TZImageManager
 
@@ -359,11 +357,19 @@ static dispatch_once_t onceToken;
 }
 
 - (PHImageRequestID)getPhotoWithAsset:(PHAsset *)asset completion:(void (^)(UIImage *photo,NSDictionary *info,BOOL isDegraded))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler networkAccessAllowed:(BOOL)networkAccessAllowed {
+    return [self getPhotoWithAsset:asset photoWidth:self.tz_fullScreenWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed];
+}
+
+- (CGFloat)tz_fullScreenWidth {
     CGFloat fullScreenWidth = TZScreenWidth;
     if (_photoPreviewMaxWidth > 0 && fullScreenWidth > _photoPreviewMaxWidth) {
         fullScreenWidth = _photoPreviewMaxWidth;
     }
-    return [self getPhotoWithAsset:asset photoWidth:fullScreenWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed];
+    return fullScreenWidth;
+}
+
+- (PHImageManager *)photoKitManager {
+    return [PHImageManager defaultManager];
 }
 
 - (PHImageRequestID)requestImageDataForAsset:(PHAsset *)asset completion:(void (^)(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler {
@@ -377,13 +383,23 @@ static dispatch_once_t onceToken;
     };
     options.networkAccessAllowed = YES;
     options.resizeMode = PHImageRequestOptionsResizeModeFast;
-    int32_t imageRequestID = [[PHImageManager defaultManager] requestImageDataForAsset:asset options:options resultHandler:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
+    int32_t imageRequestID = [self.photoKitManager requestImageDataForAsset:asset options:options resultHandler:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
         if (completion) completion(imageData,dataUTI,orientation,info);
     }];
     return imageRequestID;
 }
 
 - (PHImageRequestID)getPhotoWithAsset:(PHAsset *)asset photoWidth:(CGFloat)photoWidth completion:(void (^)(UIImage *photo,NSDictionary *info,BOOL isDegraded))completion progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDictionary *info))progressHandler networkAccessAllowed:(BOOL)networkAccessAllowed {
+    return [self tz_getPhotoWithAsset:asset photoWidth:photoWidth completion:completion progressHandler:progressHandler networkAccessAllowed:networkAccessAllowed isCancelled:nil cloudRequestHandler:nil];
+}
+
+- (PHImageRequestID)tz_getPhotoWithAsset:(PHAsset *)asset
+                              photoWidth:(CGFloat)photoWidth
+                              completion:(void (^)(UIImage *photo, NSDictionary *info, BOOL isDegraded))completion
+                         progressHandler:(PHAssetImageProgressHandler)progressHandler
+                    networkAccessAllowed:(BOOL)networkAccessAllowed
+                             isCancelled:(BOOL (^)(void))isCancelled
+                     cloudRequestHandler:(void (^)(PHImageRequestID requestID))cloudRequestHandler {
     CGSize imageSize;
     if (photoWidth < TZScreenWidth && photoWidth < _photoPreviewMaxWidth) {
         imageSize = AssetGridThumbnailSize;
@@ -407,35 +423,29 @@ static dispatch_once_t onceToken;
     // 下面两行代码，来自hsjcom，他的github是：https://github.com/hsjcom 表示感谢
     PHImageRequestOptions *option = [[PHImageRequestOptions alloc] init];
     option.resizeMode = PHImageRequestOptionsResizeModeFast;
-    int32_t imageRequestID = [[PHImageManager defaultManager] requestImageForAsset:asset targetSize:imageSize contentMode:PHImageContentModeAspectFill options:option resultHandler:^(UIImage *result, NSDictionary *info) {
-        BOOL cancelled = [[info objectForKey:PHImageCancelledKey] boolValue];
-        if (!cancelled && result) {
-            result = [self fixOrientation:result];
-            if (completion) completion(result,info,[[info objectForKey:PHImageResultIsDegradedKey] boolValue]);
+    int32_t imageRequestID = [self.photoKitManager requestImageForAsset:asset targetSize:imageSize contentMode:PHImageContentModeAspectFill options:option resultHandler:^(UIImage *result, NSDictionary *info) {
+        if ([info[PHImageCancelledKey] boolValue]) {
+            // 外部取消缩略图时保持静默，队列内部请求仍需结束。
+            if (cloudRequestHandler && completion) completion(nil, info, NO);
+            return;
         }
-        // Download image from iCloud / 从iCloud下载图片
-        if ([info objectForKey:PHImageResultIsInCloudKey] && !result && networkAccessAllowed) {
-            PHImageRequestOptions *options = [[PHImageRequestOptions alloc] init];
-            options.progressHandler = ^(double progress, NSError *error, BOOL *stop, NSDictionary *info) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (progressHandler) {
-                        progressHandler(progress, error, stop, info);
-                    }
-                });
-            };
-            options.networkAccessAllowed = YES;
-            options.resizeMode = PHImageRequestOptionsResizeModeFast;
-            [[PHImageManager defaultManager] requestImageDataForAsset:asset options:options resultHandler:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
-                UIImage *resultImage = [UIImage imageWithData:imageData];
-                if (![TZImagePickerConfig sharedInstance].notScaleImage) {
+
+        BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
+        if (result) {
+            if (completion) completion([self fixOrientation:result], info, degraded);
+        } else if (networkAccessAllowed && [info[PHImageResultIsInCloudKey] boolValue]) {
+            if (isCancelled && isCancelled()) return;
+            PHImageRequestID cloudID = [self requestImageDataForAsset:asset completion:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
+                UIImage *resultImage = imageData ? [UIImage imageWithData:imageData] : nil;
+                if (resultImage && ![TZImagePickerConfig sharedInstance].notScaleImage) {
                     resultImage = [self scaleImage:resultImage toSize:imageSize];
                 }
-                if (!resultImage && result) {
-                    resultImage = result;
-                }
-                resultImage = [self fixOrientation:resultImage];
-                if (completion) completion(resultImage,info,NO);
-            }];
+                if (completion) completion([self fixOrientation:resultImage], info, NO);
+            } progressHandler:progressHandler];
+            if (cloudRequestHandler) cloudRequestHandler(cloudID);
+        } else if (info[PHImageErrorKey] || !degraded) {
+            // 解码失败也要结束请求，不能让选图队列一直等待原图。
+            if (completion) completion(nil, info, NO);
         }
     }];
     return imageRequestID;

@@ -15,7 +15,8 @@ Pod::Spec.new do |s|
   
   s.subspec 'Basic' do |b|
     b.resources    = "TZImagePickerController/Resources/*.bundle"
-    b.source_files = "TZImagePickerController/TZImagePickerController/*.{h,m}"
+    b.source_files = "TZImagePickerController/TZImagePickerController/*.{h,m}", "TZImagePickerController/Private/*.h"
+    b.private_header_files = "TZImagePickerController/Private/*.h"
   end
   
   s.subspec 'Location' do |l|

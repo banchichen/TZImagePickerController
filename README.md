@@ -29,7 +29,9 @@
 > github "banchichen/TZImagePickerController"
 
 #### 手动安装
-> 将TZImagePickerController文件夹拽入项目中，导入头文件：#import "TZImagePickerController.h"
+> 将 `TZImagePickerController` 目录下的 `TZImagePickerController`、`Private` 和 `Resources` 一起加入项目，保留目录结构。使用 `#import "TZImagePickerController.h"` 导入头文件。
+>
+> 如需使用 `allowCameraLocation` 为拍摄的照片添加位置信息，请同时加入同级的 `Location` 目录。
 
 ## 二. Example 例子
 

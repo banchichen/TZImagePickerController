@@ -6,8 +6,8 @@
 //  Copyright © 2015年 谭真. All rights reserved.
 //
 
-#import "TZPhotoPreviewController.h"
-#import "TZPhotoPreviewCell.h"
+#import "../Private/TZPhotoPreview+Private.h"
+#import "../Private/TZPhotoSyncAlert.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
 #import "TZImagePickerController.h"
@@ -40,8 +40,7 @@
 @property (nonatomic, strong) UIView *cropBgView;
 @property (nonatomic, strong) UIView *cropView;
 
-@property (nonatomic, assign) double progress;
-@property (strong, nonatomic) UIAlertController *alertView;
+@property (nonatomic, weak) TZPreviewImageRequest *pendingDoneRequest;
 @property (nonatomic, strong) UIView *iCloudErrorView;
 @end
 
@@ -288,7 +287,13 @@
         [_collectionView setContentOffset:CGPointMake(offsetX, 0)];
     }
     if (_tzImagePickerVc.allowCrop) {
-        [_collectionView reloadData];
+        // 只更新裁剪区域，布局变化不应替换正在等待的图片请求。
+        for (TZPhotoPreviewCell *cell in _collectionView.visibleCells) {
+            if (![cell isKindOfClass:TZPhotoPreviewCell.class]) continue;
+            if (CGRectEqualToRect(cell.cropRect, _tzImagePickerVc.cropRect)) continue;
+            cell.cropRect = _tzImagePickerVc.cropRect;
+            [cell.previewView setNeedsLayout];
+        }
     }
     
     CGFloat toolBarHeight = 44 + [TZCommonTools tz_safeAreaInsets].bottom;
@@ -417,25 +422,87 @@
     }
 }
 
-- (void)doneButtonClick {
-    TZImagePickerController *_tzImagePickerVc = (TZImagePickerController *)self.navigationController;
-    // 如果图片正在从iCloud同步中,提醒用户
-    if (_progress > 0 && _progress < 1 && (_selectButton.isSelected || !_tzImagePickerVc.selectedModels.count )) {
-        _alertView = [_tzImagePickerVc showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
+- (TZPhotoPreviewCell *)currentPhotoCell {
+    NSIndexPath *path = [NSIndexPath indexPathForItem:self.currentIndex inSection:0];
+    UICollectionViewCell *cell = [_collectionView cellForItemAtIndexPath:path];
+    return [cell isKindOfClass:TZPhotoPreviewCell.class] ? (TZPhotoPreviewCell *)cell : nil;
+}
+
+- (void)waitForPreviewRequest:(TZPreviewImageRequest *)request {
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    UIAlertController *alert = nil;
+    if (request.state == TZPreviewImageSyncing) {
+        alert = [picker showAlertWithTitle:[NSBundle tz_localizedStringForKey:@"Synchronizing photos from iCloud"]];
+    }
+    self.pendingDoneRequest = request;
+    NSArray *selection = picker.selectedAssetIds.copy;
+    __weak typeof(self) weakSelf = self;
+    request.completion = ^(TZPreviewImageRequest *finished) {
+        [weakSelf finishPreviewRequest:finished selection:selection alert:alert];
+    };
+}
+
+- (void)finishPreviewRequest:(TZPreviewImageRequest *)request selection:(NSArray *)selection alert:(UIAlertController *)alert {
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    BOOL (^isCurrent)(void) = ^BOOL{
+        return self.pendingDoneRequest == request && picker.topViewController == self &&
+            self.currentPhotoCell.previewView.tz_imageRequest == request &&
+            (selection == picker.selectedAssetIds || [selection isEqualToArray:picker.selectedAssetIds]);
+    };
+    if (request.state == TZPreviewImageFailed && isCurrent()) {
+        TZAfterSyncAlertTransition(alert, ^{
+            if (isCurrent()) TZShowPhotoLoadError(picker, alert, self.currentIndex);
+            if (self.pendingDoneRequest == request) self.pendingDoneRequest = nil;
+        });
         return;
     }
-    
+    TZDismissSyncAlert(alert, ^{
+        BOOL resume = request.state == TZPreviewImageReady && isCurrent();
+        if (self.pendingDoneRequest == request) self.pendingDoneRequest = nil;
+        if (resume) [self doneButtonClick];
+    });
+}
+
+- (BOOL)prepareCropWithCell:(TZPhotoPreviewCell *)cell {
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    if (!cell) return NO;
+    TZPreviewImageRequest *request = cell.previewView.tz_imageRequest;
+    if (request && request == self.pendingDoneRequest) return NO;
+    if (request.state == TZPreviewImageFailed) {
+        cell.previewView.asset = cell.model.asset;
+        request = cell.previewView.tz_imageRequest;
+    }
+    if (request && !request.finished) {
+        [self waitForPreviewRequest:request];
+        return NO;
+    }
+    if (!cell.previewView.imageView.image || request.state == TZPreviewImageFailed) {
+        TZShowPhotoLoadError(picker, nil, self.currentIndex);
+        return NO;
+    }
+    return YES;
+}
+
+- (void)doneButtonClick {
+    TZPhotoPreviewCell *cell = self.currentPhotoCell;
+    TZImagePickerController *_tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+    // 只有裁剪消费当前预览图。普通选图由网格独立取图，直接返回资源无需等待。
+    if (_tzImagePickerVc.allowCrop && ![self prepareCropWithCell:cell]) return;
+    TZAssetModel *automaticModel = nil;
     // 如果没有选中过照片 点击确定时选中当前预览的照片
     if (_tzImagePickerVc.selectedModels.count == 0 && _tzImagePickerVc.minImagesCount <= 0 && _tzImagePickerVc.autoSelectCurrentWhenDone) {
         TZAssetModel *model = _models[self.currentIndex];
         if ([[TZImageManager manager] isAssetCannotBeSelected:model.asset]) {
             return;
         }
-        [self select:_selectButton refreshCount:NO];
+        // 自动单选失败后列表已清空，隐藏的按钮可能仍保留上次的勾选状态。
+        _selectButton.selected = NO;
+        [self select:_selectButton refreshCount:_tzImagePickerVc.showSelectBtn];
+        if (!_tzImagePickerVc.showSelectBtn && _tzImagePickerVc.selectedModels.firstObject == model) {
+            automaticModel = model;
+        }
     }
-    NSIndexPath *indexPath = [NSIndexPath indexPathForItem:self.currentIndex inSection:0];
-    TZPhotoPreviewCell *cell = (TZPhotoPreviewCell *)[_collectionView cellForItemAtIndexPath:indexPath];
-    if (_tzImagePickerVc.allowCrop && [cell isKindOfClass:[TZPhotoPreviewCell class]]) { // 裁剪状态
+    if (_tzImagePickerVc.allowCrop) { // 裁剪状态
         _doneButton.enabled = NO;
         [_tzImagePickerVc showProgressHUD];
         UIImage *cropedImage = [TZImageCropManager cropImageView:cell.previewView.imageView toRect:_tzImagePickerVc.cropRect zoomScale:cell.previewView.scrollView.zoomScale containerView:self.view];
@@ -448,6 +515,8 @@
             TZAssetModel *model = _models[self.currentIndex];
             self.doneButtonClickBlockCropMode(cropedImage,model.asset);
         }
+    } else if (self.tz_finishSelection) {
+        self.tz_finishSelection(_isSelectOriginalPhoto, automaticModel);
     } else if (self.doneButtonClickBlock) { // 非裁剪状态
         self.doneButtonClickBlock(_isSelectOriginalPhoto);
     }
@@ -490,6 +559,7 @@
     
     NSInteger currentIndex = offSetWidth / (self.view.tz_width + 20);
     if (currentIndex < _models.count && _currentIndex != currentIndex) {
+        self.pendingDoneRequest = nil;
         _currentIndex = currentIndex;
         [self refreshNaviBarAndBottomBarState];
     }
@@ -529,21 +599,10 @@
         photoPreviewCell.cropRect = _tzImagePickerVc.cropRect;
         photoPreviewCell.allowCrop = _tzImagePickerVc.allowCrop;
         photoPreviewCell.scaleAspectFillCrop = _tzImagePickerVc.scaleAspectFillCrop;
-        __weak typeof(_collectionView) weakCollectionView = _collectionView;
-        __weak typeof(photoPreviewCell) weakCell = photoPreviewCell;
         [photoPreviewCell setImageProgressUpdateBlock:^(double progress) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            __strong typeof(weakCollectionView) strongCollectionView = weakCollectionView;
-            __strong typeof(weakCell) strongCell = weakCell;
-            strongSelf.progress = progress;
-            if (progress >= 1) {
-                if (strongSelf.isSelectOriginalPhoto) [strongSelf showPhotoBytes];
-                if (strongSelf.alertView && [strongCollectionView.visibleCells containsObject:strongCell]) {
-                    [strongSelf.alertView dismissViewControllerAnimated:YES completion:^{
-                        strongSelf.alertView = nil;
-                        [strongSelf doneButtonClick];
-                    }];
-                }
+            if (progress >= 1 && strongSelf.isSelectOriginalPhoto && strongSelf.currentIndex == indexPath.item) {
+                [strongSelf showPhotoBytes];
             }
         }];
         photoPreviewCell.previewView.iCloudSyncFailedHandle = ^(id asset, BOOL isSyncFailed) {
@@ -694,7 +753,7 @@
     __weak typeof(self) weakSelf = self;
     __weak typeof(tzImagePickerVc) weakImagePickerVc= tzImagePickerVc;
     [[TZImageManager manager] getPhotoWithAsset:asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        if (isDegraded) return;
+        if (isDegraded || !photo) return;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         __strong typeof(weakImagePickerVc) strongImagePickerVc = weakImagePickerVc;
         if (isSelect) {
