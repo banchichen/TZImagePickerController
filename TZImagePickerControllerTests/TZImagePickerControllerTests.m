@@ -421,6 +421,59 @@
     return picker;
 }
 
+- (void)testLimitedEditReconcilesReplacedPreselectionAcrossTheGrid {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    NSArray<TZAssetModel *> *models = [controller valueForKey:@"models"];
+    models.firstObject.isSelected = YES;
+    picker.selectedAssets = [NSMutableArray arrayWithObject:models.lastObject.asset];
+    TZTestPhotoAsset *edited = [TZTestPhotoAsset new];
+    edited.localIdentifier = models.lastObject.asset.localIdentifier;
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[models.firstObject.asset, edited];
+    change.changedObjects = @[edited];
+    [controller applyIncrementalChanges:(id)change limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    XCTAssertFalse(models.firstObject.isSelected);
+    XCTAssertTrue(models.lastObject.isSelected);
+    XCTAssertEqual(picker.selectedModels.firstObject.asset, (id)edited);
+    XCTAssertEqual(grid.fullReloads, 1u);
+    XCTAssertEqual(grid.hides, 0u);
+}
+
+- (void)testLimitedEditKeepsPreviewSnapshotUntilGridReturns {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+    preview.models = [controller valueForKey:@"models"];
+    [picker pushViewController:preview animated:NO];
+    TZAssetModel *model = preview.models.firstObject;
+    PHAsset *original = model.asset;
+    TZTestPhotoAsset *edited = [TZTestPhotoAsset new];
+    edited.localIdentifier = original.localIdentifier;
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[edited, [preview.models.lastObject asset]];
+    change.changedObjects = @[edited];
+    [controller applyIncrementalChanges:(id)change limited:YES];
+
+    // Simulate an in-flight result reaching the main queue while preview is still open.
+    TZAssetModel *fresh = [TZAssetModel modelWithAsset:(id)edited type:TZAssetModelMediaTypePhoto];
+    NSUInteger generation = [[controller valueForKey:@"assetFetchGeneration"] unsignedIntegerValue];
+    [controller applyModels:@[fresh, preview.models.lastObject] forAlbum:controller.model generation:generation];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XCTAssertEqual(model.asset, original);
+        XCTAssertNil(grid.updatedPaths);
+        [picker popViewControllerAnimated:NO];
+        [controller viewDidAppear:NO];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(model.asset, (id)edited);
+    XCTAssertEqualObjects(grid.updatedPaths, @[[NSIndexPath indexPathForItem:0 inSection:0]]);
+}
+
 - (void)testLimitedChangeFallsBackWhenFilteringChangesMembership {
     TZPhotoPickerController *controller = [TZPhotoPickerController new];
     TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];

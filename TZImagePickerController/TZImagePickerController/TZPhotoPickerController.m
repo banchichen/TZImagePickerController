@@ -138,8 +138,13 @@ static CGFloat itemMargin = 5;
         for (PHAsset *asset in changes) {
             [_pendingChangedAssetIDs addObject:asset.localIdentifier];
         }
+        // 预览和裁剪页持有同一批模型。返回网格后再更新，避免旧预览图配上新资源。
+        if (self.navigationController.topViewController != self) return;
     }
+    [self loadAssetModels];
+}
 
+- (void)loadAssetModels {
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     TZAlbumModel *album = self.model;
     PHFetchResult *result = album.result;
@@ -169,6 +174,8 @@ static CGFloat itemMargin = 5;
     dispatch_async(dispatch_get_main_queue(), ^{
         // 相册连续变化时，忽略晚到的旧结果。数据源和列表必须在同一次主线程任务中更新。
         if (generation != self->_assetFetchGeneration) return;
+        // 后台取图期间也可能进入预览。
+        if (self->_pendingChangedAssetIDs.count && self.navigationController.topViewController != self) return;
         NSSet *changedIDs = self->_pendingChangedAssetIDs;
         self->_pendingChangedAssetIDs = nil;
         self->_fullReloadPending = NO;
@@ -201,15 +208,18 @@ static CGFloat itemMargin = 5;
         [_collectionView numberOfItemsInSection:0] != [self getAllCellCount]) return NO;
 
     // 代理和尺寸过滤可能改变展示顺序或成员。先验证整个列表，再修改任何模型。
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    NSSet *selectedIDs = [NSSet setWithArray:picker.selectedAssetIds ?: @[]];
+    BOOL selectionChanged = NO;
     NSMutableIndexSet *changedIndexes = [NSMutableIndexSet indexSet];
     for (NSUInteger i = 0; i < models.count; i++) {
         TZAssetModel *current = _models[i];
         NSString *identifier = models[i].asset.localIdentifier;
         if (![current.asset.localIdentifier isEqualToString:identifier]) return NO;
+        if (current.isSelected != [selectedIDs containsObject:identifier]) selectionChanged = YES;
         if ([changedIDs containsObject:identifier]) [changedIndexes addIndex:i];
     }
 
-    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
     NSInteger offset = picker.sortAscendingByModificationDate ? 0 : [self getAllCellCount] - _models.count;
     NSMutableDictionary<NSString *, TZAssetModel *> *updates = [NSMutableDictionary dictionary];
     NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
@@ -225,7 +235,14 @@ static CGFloat itemMargin = 5;
         if (fresh) [self updateModel:selected fromModel:fresh];
     }
 
-    if (paths.count) {
+    if (selectionChanged) {
+        // 调用方可能在网格打开时替换了预选项，其他 Cell 的序号和不可选遮罩也会变化。
+        for (TZAssetModel *model in _models) {
+            model.isSelected = [selectedIDs containsObject:model.asset.localIdentifier];
+        }
+        [_collectionView reloadData];
+        [self refreshBottomToolBarStatus];
+    } else if (paths.count) {
         [UIView performWithoutAnimation:^{
             if (@available(iOS 15, *)) {
                 [self.collectionView reconfigureItemsAtIndexPaths:paths];
@@ -322,6 +339,7 @@ static CGFloat itemMargin = 5;
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     self.isFirstAppear = NO;
+    if (_pendingChangedAssetIDs.count) [self loadAssetModels];
     // [self updateCachedAssets];
 }
 
