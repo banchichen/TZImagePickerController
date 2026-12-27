@@ -30,8 +30,9 @@
 
 + (NSString *)tz_localizedStringForKey:(NSString *)key value:(NSString *)value {
     NSBundle *bundle = [TZImagePickerConfig sharedInstance].languageBundle;
-    NSString *value1 = [bundle localizedStringForKey:key value:value table:nil];
-    return value1;
+    NSString *localized = [bundle localizedStringForKey:key value:value table:nil];
+    // 英文资源也缺失时，沿用 NSBundle 的默认值规则，保留 key 中的格式占位符。
+    return localized ?: (value.length ? value : key);
 }
 
 @end
