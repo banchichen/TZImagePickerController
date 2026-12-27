@@ -435,7 +435,7 @@
     controller.model.result = (id)@[a.asset, [TZTestVideoAsset new], b.asset];
     controller.model.count = 3;
     TZChangeTestGrid *grid = [[TZChangeTestGrid alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
-    grid.displayedCount = 4;
+    grid.displayedCount = [(id<UICollectionViewDataSource>)controller collectionView:grid numberOfItemsInSection:0];
     grid.fullReloads = grid.hides = 0;
     grid.updated = [self expectationWithDescription:@"Grid updated"];
     controller.collectionView = grid;
@@ -625,6 +625,30 @@
     XCTAssertEqual(current.firstObject.asset, (id)edited);
     XCTAssertEqual(current.lastObject.asset, (id)nowVisible);
     XCTAssertEqual(picker.topViewController, controller);
+}
+
+- (void)testLimitedEditRebuildsSinglePhotoGridAfterSortDirectionChanges {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    TZAssetModel *only = [[controller valueForKey:@"models"] firstObject];
+    [controller setValue:[NSMutableArray arrayWithObject:only] forKey:@"models"];
+    controller.model.result = (id)@[only.asset];
+    controller.model.count = 1;
+    grid.displayedCount = [(id<UICollectionViewDataSource>)controller collectionView:grid numberOfItemsInSection:0];
+    XCTAssertEqual(grid.displayedCount, 3);
+    // Item 2 is still a camera cell until the grid is rebuilt.
+    picker.sortAscendingByModificationDate = NO;
+    TZTestPhotoAsset *edited = [TZTestPhotoAsset new];
+    edited.localIdentifier = only.asset.localIdentifier;
+    TZGridChanges *edit = [TZGridChanges new];
+    edit.fetchResultAfterChanges = @[edited];
+    edit.changedObjects = @[edited];
+    [controller applyIncrementalChanges:(id)edit limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(grid.fullReloads, 1u);
+    XCTAssertNil(grid.updatedPaths);
+    XCTAssertEqual([[[controller valueForKey:@"models"] firstObject] asset], (id)edited);
 }
 
 - (void)testMoveOnlyChangeCannotBeDowngradedByLaterEdit {

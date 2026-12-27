@@ -25,6 +25,7 @@
     NSMutableArray *_models;
     NSUInteger _assetFetchGeneration;
     BOOL _fullReloadPending;
+    BOOL _gridSortAscending;
     NSMutableSet<NSString *> *_pendingChangedAssetIDs;
     
     UIView *_bottomToolBar;
@@ -207,12 +208,14 @@ static CGFloat itemMargin = 5;
 }
 
 - (BOOL)updateGridWithModels:(NSArray<TZAssetModel *> *)models changedIDs:(NSSet<NSString *> *)changedIDs {
-    if (!_collectionView || _collectionView.hidden || _shouldScrollToBottom ||
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    // 排序改变时拍照和添加入口会换边，不能将这些 Cell 原地重新配置为照片。
+    if (_gridSortAscending != picker.sortAscendingByModificationDate ||
+        !_collectionView || _collectionView.hidden || _shouldScrollToBottom ||
         _models.count != models.count || _collectionView.numberOfSections != 1 ||
         [_collectionView numberOfItemsInSection:0] != [self getAllCellCount]) return NO;
 
     // 代理和尺寸过滤可能改变展示顺序或成员。先验证整个列表，再修改任何模型。
-    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
     NSSet *selectedIDs = [NSSet setWithArray:picker.selectedAssetIds ?: @[]];
     BOOL selectionChanged = NO;
     NSMutableIndexSet *changedIndexes = [NSMutableIndexSet indexSet];
@@ -709,6 +712,7 @@ static CGFloat itemMargin = 5;
 #pragma mark - UICollectionViewDataSource && Delegate
 
 - (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    _gridSortAscending = [(TZImagePickerController *)self.navigationController sortAscendingByModificationDate];
     return [self getAllCellCount];
 }
 
