@@ -24,6 +24,7 @@
 @property (nonatomic, weak) UIImageView *videoImgView;
 @property (nonatomic, strong) TZProgressView *progressView;
 @property (nonatomic, assign) int32_t bigImageRequestID;
+@property (nonatomic, assign) NSUInteger thumbnailGeneration;
 @end
 
 @implementation TZAssetCell
@@ -36,26 +37,25 @@
 
 - (void)setModel:(TZAssetModel *)model {
     _model = model;
+    NSUInteger generation = ++_thumbnailGeneration;
+    if (self.imageRequestID) {
+        [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
+    }
+    if (![self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
+        self.imageView.image = nil;
+    }
     self.representedAssetIdentifier = model.asset.localIdentifier;
-    int32_t imageRequestID = [[TZImageManager manager] getPhotoWithAsset:model.asset photoWidth:self.tz_width completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        // Set the cell's thumbnail image if it's still showing the same asset.
-        if ([self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
+    self.imageRequestID = [[TZImageManager manager] getPhotoWithAsset:model.asset photoWidth:self.tz_width completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+        if (generation != self.thumbnailGeneration) return;
+        if (photo) {
             self.imageView.image = photo;
             [self setNeedsLayout];
-        } else {
-            // NSLog(@"this cell is showing other asset");
-            [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
         }
         if (!isDegraded) {
             [self hideProgressView];
             self.imageRequestID = 0;
         }
     } progressHandler:nil networkAccessAllowed:NO];
-    if (imageRequestID && self.imageRequestID && imageRequestID != self.imageRequestID) {
-        [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
-        // NSLog(@"cancelImageRequest %d",self.imageRequestID);
-    }
-    self.imageRequestID = imageRequestID;
     self.selectPhotoButton.selected = model.isSelected;
     self.selectImageView.image = self.selectPhotoButton.isSelected ? self.photoSelImage : self.photoDefImage;
     self.indexLabel.hidden = !self.selectPhotoButton.isSelected;
@@ -396,6 +396,7 @@
 @interface TZAlbumCell ()
 @property (weak, nonatomic) UIImageView *posterImageView;
 @property (weak, nonatomic) UILabel *titleLabel;
+@property (nonatomic, copy) NSString *posterIdentifier;
 @end
 
 @implementation TZAlbumCell
@@ -418,7 +419,15 @@
     NSAttributedString *countString = [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  (%zd)",model.count] attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:16],NSForegroundColorAttributeName:[UIColor lightGrayColor]}];
     [nameString appendAttributedString:countString];
     self.titleLabel.attributedText = nameString;
-    [[TZImageManager manager] getPostImageWithAlbumModel:model completion:^(UIImage *postImage) {
+    TZImageManager *manager = [TZImageManager manager];
+    PHAsset *poster = manager.sortAscendingByModificationDate ? model.result.lastObject : model.result.firstObject;
+    NSString *identifier = poster.localIdentifier;
+    if (![self.posterIdentifier isEqualToString:identifier]) {
+        self.posterImageView.image = nil;
+    }
+    self.posterIdentifier = identifier;
+    [manager getPostImageWithAlbumModel:model completion:^(UIImage *postImage) {
+        if (!postImage || ![self.posterIdentifier isEqualToString:identifier]) return;
         self.posterImageView.image = postImage;
         [self setNeedsLayout];
     }];

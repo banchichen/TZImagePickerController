@@ -24,3 +24,4 @@
 "Allow %@ to access your album in \"Settings -> Privacy -> Photos\"" = "السماح لـ %@ بالوصول إلى الألبوم في \"الإعدادات > الخصوصية > الصور\"";
 "Please allow %@ to access your camera in \"Settings -> Privacy -> Camera\"" = "الرجاء السماح لـ %@ بالوصول إلى الكاميرا في \"الإعدادات > الخصوصية > الكاميرا\"";
 "Selected for %ld seconds" = "محدد لمدة %ld ثانية";
+"Could not load photo %zd. Try again or change your selection." = "تعذّر تحميل الصورة رقم %zd. حاول مرة أخرى أو غيّر اختيارك.";

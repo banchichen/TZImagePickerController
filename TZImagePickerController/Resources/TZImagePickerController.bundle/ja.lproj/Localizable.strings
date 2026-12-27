@@ -24,3 +24,4 @@
 "Allow %@ to access your album in \"Settings -> Privacy -> Photos\"" = "iPhoneの「設定-プライバシー-写真」のオプションで、r%@の携帯電話のアルバムへのアクセス権限を許可してください。";
 "Please allow %@ to access your camera in \"Settings -> Privacy -> Camera\"" = "iPhoneの「設定-プライバシー-カメラ」で、%@のカメラへのアクセス権限を許可してください。";
 "Selected for %ld seconds" = "%ld 秒間選択されました";
+"Could not load photo %zd. Try again or change your selection." = "%zd 枚目の写真を読み込めませんでした。もう一度試すか、選び直してください。";

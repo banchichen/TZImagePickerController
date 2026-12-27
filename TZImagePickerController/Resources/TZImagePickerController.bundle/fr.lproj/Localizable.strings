@@ -24,3 +24,4 @@
 "Allow %@ to access your album in \"Settings -> Privacy -> Photos\"" = "Autorisez %@ à accéder à votre album dans « Paramètres > Confidentialité > Photos »";
 "Please allow %@ to access your camera in \"Settings -> Privacy -> Camera\"" = "Autorisez %@ à accéder à votre appareil photo dans « Paramètres > Confidentialité > Appareil photo »";
 "Selected for %ld seconds" = "Sélectionné pendant %ld secondes";
+"Could not load photo %zd. Try again or change your selection." = "Impossible de charger la photo nº %zd. Réessayez ou modifiez votre sélection.";
