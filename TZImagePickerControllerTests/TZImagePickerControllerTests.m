@@ -92,6 +92,12 @@
 }
 @end
 
+@interface TZTestVideoAsset : TZTestPhotoAsset
+@end
+@implementation TZTestVideoAsset
+- (PHAssetMediaType)mediaType { return PHAssetMediaTypeVideo; }
+@end
+
 @interface TZTestPreviewView : TZPhotoPreviewView
 @property (nonatomic, strong) TZPhotoRequestTestManager *imageManager;
 @end
@@ -582,6 +588,37 @@
     stub.sendResult([UIImage systemImageNamed:@"photo"], @{});
     XCTAssertEqual(view.imageManager.originalRequests, 1u);
     view.imageManager.stub = nil;
+}
+
+- (void)testVideoPreviewFinishesWithAndWithoutPhotoCropping {
+    for (NSNumber *crop in @[@NO, @YES]) {
+        TZPhotoPickerController *grid = [TZPhotoPickerController new];
+        TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:grid];
+        picker.maxImagesCount = 1;
+        picker.allowPickingImage = YES;
+        picker.allowPickingVideo = YES;
+        picker.allowPickingMultipleVideo = YES;
+        picker.allowCrop = crop.boolValue;
+        picker.onlyReturnAsset = YES;
+        picker.autoDismiss = NO;
+        picker.autoSelectCurrentWhenDone = YES;
+        picker.selectedAssets = [NSMutableArray array];
+        TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestVideoAsset new] type:TZAssetModelMediaTypeVideo];
+        TZPhotoPreviewController *preview = [TZPhotoPreviewController new];
+        preview.models = [NSMutableArray arrayWithObject:model];
+        [grid pushPhotoPrevireViewController:preview];
+        [preview setValue:[UIButton new] forKey:@"selectButton"];
+        TZTestPreviewCollection *collection = [[TZTestPreviewCollection alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
+        collection.cell = (id)[TZVideoPreviewCell new];
+        [preview setValue:collection forKey:@"collectionView"];
+        __block NSUInteger calls = 0;
+        picker.didFinishPickingPhotosHandle = ^(NSArray *photos, NSArray *assets, BOOL original) {
+            XCTAssertEqualObjects(assets, @[model.asset]);
+            calls++;
+        };
+        [preview doneButtonClick];
+        XCTAssertEqual(calls, 1u, @"allowCrop=%@", crop);
+    }
 }
 
 - (void)testAssetOnlyDoneDoesNotWaitForPreview {

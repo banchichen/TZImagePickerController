@@ -484,10 +484,14 @@
 }
 
 - (void)doneButtonClick {
-    TZPhotoPreviewCell *cell = self.currentPhotoCell;
+    NSIndexPath *path = [NSIndexPath indexPathForItem:self.currentIndex inSection:0];
+    UICollectionViewCell *currentCell = [_collectionView cellForItemAtIndexPath:path];
     TZImagePickerController *_tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     // 只有裁剪消费当前预览图。普通选图由网格独立取图，直接返回资源无需等待。
-    if (_tzImagePickerVc.allowCrop && ![self prepareCropWithCell:cell]) return;
+    if (_tzImagePickerVc.allowCrop && !currentCell) return;
+    BOOL shouldCrop = _tzImagePickerVc.allowCrop && [currentCell isKindOfClass:TZPhotoPreviewCell.class];
+    TZPhotoPreviewCell *cell = shouldCrop ? (TZPhotoPreviewCell *)currentCell : nil;
+    if (shouldCrop && ![self prepareCropWithCell:cell]) return;
     TZAssetModel *automaticModel = nil;
     // 如果没有选中过照片 点击确定时选中当前预览的照片
     if (_tzImagePickerVc.selectedModels.count == 0 && _tzImagePickerVc.minImagesCount <= 0 && _tzImagePickerVc.autoSelectCurrentWhenDone) {
@@ -502,7 +506,7 @@
             automaticModel = model;
         }
     }
-    if (_tzImagePickerVc.allowCrop) { // 裁剪状态
+    if (shouldCrop) { // 裁剪状态
         _doneButton.enabled = NO;
         [_tzImagePickerVc showProgressHUD];
         UIImage *cropedImage = [TZImageCropManager cropImageView:cell.previewView.imageView toRect:_tzImagePickerVc.cropRect zoomScale:cell.previewView.scrollView.zoomScale containerView:self.view];
