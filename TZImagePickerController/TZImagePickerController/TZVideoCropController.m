@@ -74,34 +74,47 @@
     [self stopTimer];
 }
 
+- (TZImageManager *)imageManager {
+    return [TZImageManager manager];
+}
+
 - (void)configMoviePlayer {
     // 编辑后的封面从导出文件生成，不依赖原视频的相册封面。
-    [[TZImageManager manager] getVideoWithAsset:_model.asset completion:^(AVPlayerItem *playerItem, NSDictionary *info) {
+    __weak typeof(self) weakSelf = self;
+    [self.imageManager getVideoWithAsset:_model.asset completion:^(AVPlayerItem *item, NSDictionary *info) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!playerItem || playerItem.status == AVPlayerItemStatusFailed) {
-                [self configBottomToolBar];
-                [self showVideoError:info[PHImageErrorKey] ?: playerItem.error];
-                return;
-            }
-            __weak typeof(self) weakSelf = self;
-            self->_failureObserver = [[TZVideoItemFailureObserver alloc] initWithItem:playerItem handler:^(NSError *error) {
-                [weakSelf showVideoError:error];
-            }];
-            self->_asset = playerItem.asset;
-            self->_player = [AVPlayer playerWithPlayerItem:playerItem];
-            self->_playerLayer = [AVPlayerLayer playerLayerWithPlayer:self->_player];
-            self->_playerLayer.frame = self.view.bounds;
-            [self.view.layer addSublayer:self->_playerLayer];
-            [self configPlayButton];
-            [self configBottomToolBar];
-            if (self.imagePickerVc.allowEditVideo) {
-                [self configVideoImageCollectionView];
-                [self configVideoEditView];
-                [self generateVideoImage];
-            }
-            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayer) name:AVPlayerItemDidPlayToEndTimeNotification object:self->_player.currentItem];
+            [weakSelf configurePlayerWithItem:item error:info[PHImageErrorKey]];
         });
     }];
+}
+
+- (void)configurePlayerWithItem:(AVPlayerItem *)item error:(NSError *)error {
+    if (_doneButton) return;
+    BOOL canLoadVideo = item && item.status != AVPlayerItemStatusFailed;
+    if (canLoadVideo) {
+        __weak typeof(self) weakSelf = self;
+        _failureObserver = [[TZVideoItemFailureObserver alloc] initWithItem:item handler:^(NSError *failure) {
+            [weakSelf showVideoError:failure];
+        }];
+        _asset = item.asset;
+        _player = [AVPlayer playerWithPlayerItem:item];
+        _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
+        _playerLayer.frame = self.view.bounds;
+        [self.view.layer addSublayer:_playerLayer];
+    }
+    // 加载失败时也要向自定义 UI 回调提供完整控件，并保留取消入口。
+    [self configPlayButton];
+    [self configBottomToolBar];
+    if (!canLoadVideo) {
+        [self showVideoError:error ?: item.error];
+        return;
+    }
+    if (self.imagePickerVc.allowEditVideo) {
+        [self configVideoImageCollectionView];
+        [self configVideoEditView];
+        [self generateVideoImage];
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayer) name:AVPlayerItemDidPlayToEndTimeNotification object:item];
 }
 
 - (void)configPlayButton {
@@ -176,6 +189,7 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (!_doneButton) return;
 
     BOOL isFullScreen = self.view.tz_height == [UIScreen mainScreen].bounds.size.height;
     CGFloat statusBarHeight = isFullScreen ? [TZCommonTools tz_statusBarHeight] : 0;
@@ -482,6 +496,7 @@
     [self pausePlayer];
     _doneButton.enabled = NO;
     _playButton.enabled = NO;
+    _playButton.hidden = YES;
     _cropVideoDurationLabel.hidden = YES;
     _loadErrorLabel = TZVideoLoadErrorLabel(error);
     [self.view addSubview:_loadErrorLabel];

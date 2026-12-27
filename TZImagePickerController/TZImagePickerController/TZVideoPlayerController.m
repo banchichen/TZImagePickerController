@@ -323,7 +323,7 @@ typedef NS_ENUM(NSUInteger, TZVideoCoverFallback) {
             _editButton.frame = CGRectMake(12, 0, _editButton.tz_width, 44);
         }
     }
-    if (tzImagePickerVc.videoPreviewPageDidLayoutSubviewsBlock) {
+    if (_toolBar && tzImagePickerVc.videoPreviewPageDidLayoutSubviewsBlock) {
         tzImagePickerVc.videoPreviewPageDidLayoutSubviewsBlock(_playButton, _toolBar, _editButton, _doneButton);
     }
 }

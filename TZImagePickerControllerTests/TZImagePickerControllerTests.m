@@ -11,6 +11,7 @@
 #import "../TZImagePickerController/TZImagePickerController/TZImagePickerController.h"
 #import "../TZImagePickerController/TZImagePickerController/TZPhotoPickerController.h"
 #import "../TZImagePickerController/TZImagePickerController/TZImageRequestOperation.h"
+#import "../TZImagePickerController/TZImagePickerController/TZVideoCropController.h"
 
 @interface TZPhotoPickerController (PhotoRequestTests)
 @property (nonatomic, strong) NSOperationQueue *operationQueue;
@@ -144,6 +145,12 @@
     self.frameRequests++;
     self.sendFrame = completion;
 }
+@end
+
+@interface TZTestVideoEditor : TZVideoCropController
+@property (nonatomic, strong) TZTestVideoManager *imageManager;
+@end
+@implementation TZTestVideoEditor
 @end
 
 @interface TZVideoCoverTests : XCTestCase
@@ -294,6 +301,40 @@
     [self assertActionsEnabled:YES];
     XCTAssertEqual([self.preview valueForKey:@"cover"], thumbnail);
     XCTAssertNil([self.preview valueForKey:@"loadErrorLabel"]);
+}
+
+- (void)testEditorFailureSuppliesControlsToBothCustomizationHooks {
+    TZTestVideoEditor *editor = [TZTestVideoEditor new];
+    editor.model = self.preview.model;
+    editor.imagePickerVc = self.picker;
+    editor.imageManager = [TZTestVideoManager new];
+    __block UIButton *configuredPlay;
+    __block BOOL laidOut = NO;
+    self.picker.videoEditViewPageUIConfigBlock = ^(UIButton *play, UILabel *duration, UIButton *cancel, UIButton *done) {
+        XCTAssertNotNil(play);
+        XCTAssertNotNil(duration);
+        XCTAssertNotNil(cancel);
+        XCTAssertNotNil(done);
+        configuredPlay = play;
+    };
+    self.picker.videoEditViewPageDidLayoutSubviewsBlock = ^(UIButton *play, UILabel *duration, UIButton *cancel, UIButton *done) {
+        XCTAssertNotNil(play);
+        XCTAssertEqual(play, configuredPlay);
+        XCTAssertNotNil(duration);
+        XCTAssertTrue(cancel.enabled);
+        XCTAssertNotNil(done);
+        XCTAssertFalse(play.enabled);
+        XCTAssertFalse(done.enabled);
+        laidOut = YES;
+    };
+    [editor loadViewIfNeeded];
+    [editor.view layoutIfNeeded];
+    XCTAssertFalse(laidOut);
+    editor.imageManager.sendPlayer(nil, @{});
+    [self waitForVideoCallbacks];
+    [editor.view layoutIfNeeded];
+    XCTAssertNotNil(configuredPlay);
+    XCTAssertTrue(laidOut);
 }
 
 - (void)testStandaloneFailureAllowsDismissalWithoutSelection {
