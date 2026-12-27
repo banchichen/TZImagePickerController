@@ -25,3 +25,4 @@
 "Please allow %@ to access your camera in \"Settings -> Privacy -> Camera\"" = "Erlauben Sie %@ den Zugriff auf Ihre Kamera unter: „Einstellungen > Datenschutz > Kamera“";
 "Selected for %ld seconds" = "Ausgewählt für %ld Sekunden";
 "Could not load photo %zd. Try again or change your selection." = "Foto %zd konnte nicht geladen werden. Versuche es erneut oder ändere deine Auswahl.";
+"Could not load video. Go back and try again." = "Das Video konnte nicht geladen werden. Gehe zurück und versuche es erneut.";

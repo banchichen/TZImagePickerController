@@ -7,6 +7,7 @@
 //
 
 #import "TZVideoCropController.h"
+#import "../Private/TZVideoLoadError.h"
 #import <MediaPlayer/MediaPlayer.h>
 #import "UIView+TZLayout.h"
 #import "TZImageManager.h"
@@ -14,10 +15,10 @@
 #import "TZImagePickerController.h"
 
 @interface TZVideoCropController ()<TZVideoEditViewDelegate,UICollectionViewDelegate, UICollectionViewDataSource> {
+    TZVideoItemFailureObserver *_failureObserver;
     AVPlayer *_player;
     AVPlayerLayer *_playerLayer;
     UIButton *_playButton;
-    UIImage *_cover;
     NSString *_outputPath;
     NSString *_errorMsg;
     
@@ -25,6 +26,7 @@
     UIButton *_doneButton;
     UIProgressView *_progress;
     UILabel *_cropVideoDurationLabel;
+    UILabel *_loadErrorLabel;
     
     AVAssetImageGenerator *_imageGenerator;
     AVAsset *_asset;
@@ -37,8 +39,6 @@
     UIStatusBarStyle _originStatusBarStyle;
 }
 
-// iCloud无法同步提示UI
-@property (nonatomic, strong) UIView *iCloudErrorView;
 @property (strong, nonatomic) UICollectionView *collectionView;
 @property (strong, nonatomic) TZVideoEditView *videoEditView;
 @property (strong, nonatomic) NSMutableArray *videoImgArray;
@@ -74,29 +74,47 @@
     [self stopTimer];
 }
 
+- (TZImageManager *)imageManager {
+    return [TZImageManager manager];
+}
+
 - (void)configMoviePlayer {
-    [[TZImageManager manager] getPhotoWithAsset:_model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        BOOL iCloudSyncFailed = !photo && [TZCommonTools isICloudSyncError:info[PHImageErrorKey]];
-        self.iCloudErrorView.hidden = !iCloudSyncFailed;
-        self->_doneButton.enabled = !iCloudSyncFailed;
-    }];
-    [[TZImageManager manager] getVideoWithAsset:_model.asset completion:^(AVPlayerItem *playerItem, NSDictionary *info) {
+    // 编辑后的封面从导出文件生成，不依赖原视频的相册封面。
+    __weak typeof(self) weakSelf = self;
+    [self.imageManager getVideoWithAsset:_model.asset completion:^(AVPlayerItem *item, NSDictionary *info) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_asset = playerItem.asset;
-            self->_player = [AVPlayer playerWithPlayerItem:playerItem];
-            self->_playerLayer = [AVPlayerLayer playerLayerWithPlayer:self->_player];
-            self->_playerLayer.frame = self.view.bounds;
-            [self.view.layer addSublayer:self->_playerLayer];
-            [self configPlayButton];
-            [self configBottomToolBar];
-            if (self.imagePickerVc.allowEditVideo) {
-                [self configVideoImageCollectionView];
-                [self configVideoEditView];
-                [self generateVideoImage];
-            }
-            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayer) name:AVPlayerItemDidPlayToEndTimeNotification object:self->_player.currentItem];
+            [weakSelf configurePlayerWithItem:item error:info[PHImageErrorKey]];
         });
     }];
+}
+
+- (void)configurePlayerWithItem:(AVPlayerItem *)item error:(NSError *)error {
+    if (_doneButton) return;
+    BOOL canLoadVideo = item && item.status != AVPlayerItemStatusFailed;
+    if (canLoadVideo) {
+        __weak typeof(self) weakSelf = self;
+        _failureObserver = [[TZVideoItemFailureObserver alloc] initWithItem:item handler:^(NSError *failure) {
+            [weakSelf showVideoError:failure];
+        }];
+        _asset = item.asset;
+        _player = [AVPlayer playerWithPlayerItem:item];
+        _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
+        _playerLayer.frame = self.view.bounds;
+        [self.view.layer addSublayer:_playerLayer];
+    }
+    // 加载失败时也要向自定义 UI 回调提供完整控件，并保留取消入口。
+    [self configPlayButton];
+    [self configBottomToolBar];
+    if (!canLoadVideo) {
+        [self showVideoError:error ?: item.error];
+        return;
+    }
+    if (self.imagePickerVc.allowEditVideo) {
+        [self configVideoImageCollectionView];
+        [self configVideoEditView];
+        [self generateVideoImage];
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayer) name:AVPlayerItemDidPlayToEndTimeNotification object:item];
 }
 
 - (void)configPlayButton {
@@ -171,11 +189,13 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (!_doneButton) return;
 
     BOOL isFullScreen = self.view.tz_height == [UIScreen mainScreen].bounds.size.height;
     CGFloat statusBarHeight = isFullScreen ? [TZCommonTools tz_statusBarHeight] : 0;
     CGFloat statusBarAndNaviBarHeight = statusBarHeight + self.navigationController.navigationBar.tz_height;
     
+    if (_loadErrorLabel) TZLayoutVideoLoadError(_loadErrorLabel, statusBarAndNaviBarHeight + 10);
     CGFloat toolBarHeight = 44 + [TZCommonTools tz_safeAreaInsets].bottom;
     CGFloat doneButtonWidth = [_doneButton.currentTitle boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX) options:NSStringDrawingUsesFontLeading attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:16]} context:nil].size.width;
     doneButtonWidth = MAX(44, doneButtonWidth);
@@ -233,14 +253,12 @@
         imageCount = allImgWidth / _itemW;
         _cropVideoDurationLabel.text = [NSString stringWithFormat:[NSBundle tz_localizedStringForKey:@"Selected for %ld seconds"],(long)self.imagePickerVc.maxCropVideoDuration];
     }
-    NSArray *assetTracks = [_asset tracksWithMediaType:AVMediaTypeVideo];
-    if (!assetTracks.count) {
-        self.iCloudErrorView.hidden = NO;
-        _doneButton.enabled = NO;
-        _cropVideoDurationLabel.hidden = YES;
+    AVAssetTrack *videoTrack = [_asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    if (!videoTrack) {
+        [self showVideoError:nil];
         return;
-    };
-    Float64 frameRate = [[_asset tracksWithMediaType:AVMediaTypeVideo][0] nominalFrameRate];;
+    }
+    Float64 frameRate = videoTrack.nominalFrameRate;
     NSMutableArray *times = NSMutableArray.array;
     NSTimeInterval intervalSecond = durationSeconds/imageCount;
     CMTime timeFrame;
@@ -471,24 +489,18 @@
     [_playButton setImage:[UIImage tz_imageNamedFromMyBundle:@"MMVideoPreviewPlay"] forState:UIControlStateNormal];
 }
 
-#pragma mark - lazy
-- (UIView *)iCloudErrorView{
-    if (!_iCloudErrorView) {
-        _iCloudErrorView = [[UIView alloc] initWithFrame:CGRectMake(0, [TZCommonTools tz_statusBarHeight] + 44 + 10, self.view.tz_width, 28)];
-        UIImageView *icloud = [[UIImageView alloc] init];
-        icloud.image = [UIImage tz_imageNamedFromMyBundle:@"iCloudError"];
-        icloud.frame = CGRectMake(20, 0, 28, 28);
-        [_iCloudErrorView addSubview:icloud];
-        UILabel *label = [[UILabel alloc] init];
-        label.frame = CGRectMake(53, 0, self.view.tz_width - 63, 28);
-        label.font = [UIFont systemFontOfSize:10];
-        label.textColor = [UIColor whiteColor];
-        label.text = [NSBundle tz_localizedStringForKey:@"iCloud sync failed"];
-        [_iCloudErrorView addSubview:label];
-        [self.view addSubview:_iCloudErrorView];
-        _iCloudErrorView.hidden = YES;
-    }
-    return _iCloudErrorView;
+- (void)showVideoError:(NSError *)error {
+    if (_loadErrorLabel) return;
+    _isPlayed = NO;
+    [self stopTimer];
+    [self pausePlayer];
+    _doneButton.enabled = NO;
+    _playButton.enabled = NO;
+    _playButton.hidden = YES;
+    _cropVideoDurationLabel.hidden = YES;
+    _loadErrorLabel = TZVideoLoadErrorLabel(error);
+    [self.view addSubview:_loadErrorLabel];
+    [self.view setNeedsLayout];
 }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
