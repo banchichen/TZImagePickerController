@@ -21,6 +21,11 @@
     UIButton *_playButton;
     UIImage *_playButtonNormalImage;
     UIImage *_cover;
+    UIImage *_thumbnail;
+    BOOL _receivedFinalCover;
+    NSError *_coverError;
+    AVAssetImageGenerator *_coverGenerator;
+    UILabel *_loadErrorLabel;
     NSString *_outputPath;
     NSString *_errorMsg;
     
@@ -32,9 +37,6 @@
     UIStatusBarStyle _originStatusBarStyle;
 }
 @property (assign, nonatomic) BOOL needShowStatusBar;
-
-// iCloud无法同步提示UI
-@property (nonatomic, strong) UIView *iCloudErrorView;
 
 @end
 
@@ -69,28 +71,94 @@
     [UIApplication sharedApplication].statusBarStyle = _originStatusBarStyle;
 }
 
+- (TZImageManager *)imageManager {
+    return [TZImageManager manager];
+}
+
 - (void)configMoviePlayer {
-    [[TZImageManager manager] getPhotoWithAsset:_model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
-        BOOL iCloudSyncFailed = !photo && [TZCommonTools isICloudSyncError:info[PHImageErrorKey]];
-        self.iCloudErrorView.hidden = !iCloudSyncFailed;
-        if (!isDegraded && photo) {
-            self->_cover = photo;
-            self->_doneButton.enabled = YES;
-            self->_editButton.enabled = YES;
-        }
-    }];
-    [[TZImageManager manager] getVideoWithAsset:_model.asset completion:^(AVPlayerItem *playerItem, NSDictionary *info) {
+    __weak typeof(self) weakSelf = self;
+    [self.imageManager getPhotoWithAsset:_model.asset completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_player = [AVPlayer playerWithPlayerItem:playerItem];
-            self->_playerLayer = [AVPlayerLayer playerLayerWithPlayer:self->_player];
-            self->_playerLayer.frame = self.view.bounds;
-            [self.view.layer addSublayer:self->_playerLayer];
-            [self addProgressObserver];
-            [self configPlayButton];
-            [self configBottomToolBar];
-            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayerAndShowNaviBar) name:AVPlayerItemDidPlayToEndTimeNotification object:self->_player.currentItem];
+            [weakSelf receiveCover:photo degraded:isDegraded error:info[PHImageErrorKey]];
         });
     }];
+    [self.imageManager getVideoWithAsset:_model.asset completion:^(AVPlayerItem *playerItem, NSDictionary *info) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf configurePlayerWithItem:playerItem error:info[PHImageErrorKey]];
+        });
+    }];
+}
+
+- (void)configurePlayerWithItem:(AVPlayerItem *)item error:(NSError *)error {
+    if (!item || item.status == AVPlayerItemStatusFailed) {
+        [self showLoadError:error ?: item.error];
+        return;
+    }
+    _player = [AVPlayer playerWithPlayerItem:item];
+    _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
+    _playerLayer.frame = self.view.bounds;
+    [self.view.layer addSublayer:_playerLayer];
+    [self addProgressObserver];
+    [self configPlayButton];
+    [self configBottomToolBar];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayerAndShowNaviBar) name:AVPlayerItemDidPlayToEndTimeNotification object:item];
+    [self generateCoverIfNeeded];
+}
+
+- (void)receiveCover:(UIImage *)photo degraded:(BOOL)degraded error:(NSError *)error {
+    if (_receivedFinalCover) return;
+    if (degraded) {
+        if (photo) _thumbnail = photo;
+        return;
+    }
+    _receivedFinalCover = YES;
+    if (photo) {
+        [self setVideoCover:photo];
+    } else {
+        _coverError = error;
+        [self generateCoverIfNeeded];
+    }
+}
+
+// 封面和播放器并行加载。只有最终封面为空且已取得视频时，才从同一视频异步取帧。
+- (void)generateCoverIfNeeded {
+    AVPlayerItem *item = _player.currentItem;
+    if (!_receivedFinalCover || _cover || !item || _coverGenerator) return;
+
+    __weak typeof(self) weakSelf = self;
+    [self generateCoverForItem:item completion:^(UIImage *frame) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self->_coverGenerator = nil;
+        [self setVideoCover:frame ?: self->_thumbnail];
+    }];
+}
+
+- (void)generateCoverForItem:(AVPlayerItem *)item completion:(void (^)(UIImage *))completion {
+    _coverGenerator = [[AVAssetImageGenerator alloc] initWithAsset:item.asset];
+    _coverGenerator.appliesPreferredTrackTransform = YES;
+    _coverGenerator.videoComposition = item.videoComposition;
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    CGFloat maxSize = picker.photoWidth > 0 ? picker.photoWidth : 828;
+    _coverGenerator.maximumSize = CGSizeMake(maxSize, maxSize);
+    [_coverGenerator generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:kCMTimeZero]] completionHandler:^(CMTime requestedTime, CGImageRef image, CMTime actualTime, AVAssetImageGeneratorResult result, NSError *error) {
+        UIImage *frame = result == AVAssetImageGeneratorSucceeded && image ? [UIImage imageWithCGImage:image] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(frame);
+        });
+    }];
+}
+
+- (void)setVideoCover:(UIImage *)cover {
+    _thumbnail = nil;
+    _cover = cover;
+    [self updateVideoActions];
+    if (!cover) [self showLoadError:_coverError];
+}
+
+- (void)updateVideoActions {
+    _doneButton.enabled = _cover != nil;
+    _editButton.enabled = _cover != nil;
 }
 
 /// Show progress，do it next time / 给播放器添加进度更新,下次加上
@@ -121,9 +189,6 @@
     
     _doneButton = [UIButton buttonWithType:UIButtonTypeCustom];
     _doneButton.titleLabel.font = [UIFont systemFontOfSize:16];
-    if (!_cover) {
-        _doneButton.enabled = NO;
-    }
     [_doneButton addTarget:self action:@selector(doneButtonClick) forControlEvents:UIControlEventTouchUpInside];
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     if (tzImagePickerVc) {
@@ -140,9 +205,6 @@
     if (tzImagePickerVc && tzImagePickerVc.allowEditVideo && roundf(self.model.asset.duration) > 1) {
         _editButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _editButton.titleLabel.font = [UIFont systemFontOfSize:16];
-        if (!_cover) {
-            _editButton.enabled = NO;
-        }
         [_editButton addTarget:self action:@selector(editButtonClick) forControlEvents:UIControlEventTouchUpInside];
         [_editButton setTitle:tzImagePickerVc.editBtnTitleStr forState:UIControlStateNormal];
         [_editButton setTitleColor:tzImagePickerVc.oKButtonTitleColorNormal forState:UIControlStateNormal];
@@ -150,6 +212,7 @@
         [_toolBar addSubview:_editButton];
     }
     
+    [self updateVideoActions];
     if (tzImagePickerVc.videoPreviewPageUIConfigBlock) {
         tzImagePickerVc.videoPreviewPageUIConfigBlock(_playButton, _toolBar, _editButton, _doneButton);
     }
@@ -175,6 +238,11 @@
     CGFloat statusBarHeight = isFullScreen ? [TZCommonTools tz_statusBarHeight] : 0;
     CGFloat statusBarAndNaviBarHeight = statusBarHeight + self.navigationController.navigationBar.tz_height;
     _playerLayer.frame = self.view.bounds;
+    if (_loadErrorLabel) {
+        CGFloat width = self.view.tz_width - 32;
+        CGSize size = [_loadErrorLabel sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
+        _loadErrorLabel.frame = CGRectMake(16, statusBarAndNaviBarHeight + 10, width, size.height + 12);
+    }
     CGFloat toolBarHeight = 44 + [TZCommonTools tz_safeAreaInsets].bottom;
     _toolBar.frame = CGRectMake(0, self.view.tz_height - toolBarHeight, self.view.tz_width, toolBarHeight);
     [_doneButton sizeToFit];
@@ -305,27 +373,22 @@
     }
 }
 
-#pragma mark - lazy
-- (UIView *)iCloudErrorView{
-    if (!_iCloudErrorView) {
-        _iCloudErrorView = [[UIView alloc] initWithFrame:CGRectMake(0, [TZCommonTools tz_statusBarHeight] + 44 + 10, self.view.tz_width, 28)];
-        UIImageView *icloud = [[UIImageView alloc] init];
-        icloud.image = [UIImage tz_imageNamedFromMyBundle:@"iCloudError"];
-        icloud.frame = CGRectMake(20, 0, 28, 28);
-        [_iCloudErrorView addSubview:icloud];
-        UILabel *label = [[UILabel alloc] init];
-        label.frame = CGRectMake(53, 0, self.view.tz_width - 63, 28);
-        label.font = [UIFont systemFontOfSize:10];
-        label.textColor = [UIColor whiteColor];
-        label.text = [NSBundle tz_localizedStringForKey:@"iCloud sync failed"];
-        [_iCloudErrorView addSubview:label];
-        [self.view addSubview:_iCloudErrorView];
-        _iCloudErrorView.hidden = YES;
-    }
-    return _iCloudErrorView;
+- (void)showLoadError:(NSError *)error {
+    NSString *key = [TZCommonTools isICloudSyncError:error] ? @"iCloud sync failed" : @"Could not load video. Go back and try again.";
+    _loadErrorLabel = [[UILabel alloc] init];
+    _loadErrorLabel.text = [NSBundle tz_localizedStringForKey:key];
+    _loadErrorLabel.textColor = UIColor.whiteColor;
+    _loadErrorLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
+    _loadErrorLabel.font = [UIFont systemFontOfSize:14];
+    _loadErrorLabel.numberOfLines = 0;
+    _loadErrorLabel.textAlignment = NSTextAlignmentCenter;
+    _loadErrorLabel.userInteractionEnabled = NO;
+    [self.view addSubview:_loadErrorLabel];
+    [self.view setNeedsLayout];
 }
 
 - (void)dealloc {
+    [_coverGenerator cancelAllCGImageGeneration];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 

@@ -25,3 +25,4 @@
 "Please allow %@ to access your camera in \"Settings -> Privacy -> Camera\"" = "Vui lòng tại mục iPhone \" Cài đặt – quyền riêng tư - Ảnh\" mở quyền cho phép %@ truy cập máy ảnh";
 "Selected for %ld seconds" = "Đã chọn cho %ld giây";
 "Could not load photo %zd. Try again or change your selection." = "Không thể tải ảnh thứ %zd. Hãy thử lại hoặc chọn ảnh khác.";
+"Could not load video. Go back and try again." = "Không thể tải video. Hãy quay lại và thử lại.";
