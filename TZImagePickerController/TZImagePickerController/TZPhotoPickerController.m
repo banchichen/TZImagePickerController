@@ -10,7 +10,7 @@
 #import "TZImagePickerController.h"
 #import "../Private/TZPhotoPreview+Private.h"
 #import "../Private/TZPhotoSyncAlert.h"
-#import "TZAssetCell.h"
+#import "../Private/TZAssetCell+Private.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
 #import "../Private/TZImageManager+Private.h"
@@ -24,6 +24,7 @@
 @interface TZPhotoPickerController ()<UICollectionViewDataSource,UICollectionViewDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate, PHPhotoLibraryChangeObserver> {
     NSMutableArray *_models;
     NSUInteger _assetFetchGeneration;
+    NSDictionary<NSString *, UIImage *> *_reloadThumbnails;
     
     UIView *_bottomToolBar;
     UIButton *_previewButton;
@@ -200,6 +201,20 @@ static CGFloat itemMargin = 5;
         [_collectionView registerClass:[TZAssetCell class] forCellWithReuseIdentifier:@"TZAssetCell"];
         [_collectionView registerClass:[TZAssetCameraCell class] forCellWithReuseIdentifier:@"TZAssetCameraCell"];
         [_collectionView registerClass:[TZAssetAddMoreCell class] forCellWithReuseIdentifier:@"TZAssetAddMoreCell"];
+    } else if (_authorizationLimited && !_shouldScrollToBottom && _collectionView.window && !_collectionView.hidden) {
+        // 仅在本次重载期间按资源 ID 复用屏幕上的缩略图，仍由 PhotoKit 请求最新图片。
+        NSMutableDictionary<NSString *, UIImage *> *images = [NSMutableDictionary dictionary];
+        for (TZAssetCell *cell in _collectionView.visibleCells) {
+            if (![cell isKindOfClass:TZAssetCell.class]) continue;
+            if (cell.representedAssetIdentifier && cell.imageView.image) {
+                images[cell.representedAssetIdentifier] = cell.imageView.image;
+            }
+        }
+        _reloadThumbnails = images;
+        [_collectionView reloadData];
+        // 在释放占位图之前完成可见 Cell 的配置。
+        [_collectionView layoutIfNeeded];
+        _reloadThumbnails = nil;
     } else {
         [_collectionView reloadData];
     }
@@ -652,6 +667,7 @@ static CGFloat itemMargin = 5;
         model = _models[indexPath.item - diff];;
     }
     cell.allowPickingGif = tzImagePickerVc.allowPickingGif;
+    if (_reloadThumbnails) cell.reloadPlaceholder = _reloadThumbnails[model.asset.localIdentifier];
     cell.model = model;
     if (model.isSelected && tzImagePickerVc.showSelectedIndex) {
         cell.index = [tzImagePickerVc.selectedAssetIds indexOfObject:model.asset.localIdentifier] + 1;

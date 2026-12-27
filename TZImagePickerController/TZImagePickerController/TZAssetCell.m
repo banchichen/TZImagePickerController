@@ -6,7 +6,7 @@
 //  Copyright © 2015年 谭真. All rights reserved.
 //
 
-#import "TZAssetCell.h"
+#import "../Private/TZAssetCell+Private.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
 #import "TZImageManager.h"
@@ -14,7 +14,6 @@
 #import "TZProgressView.h"
 
 @interface TZAssetCell ()
-@property (weak, nonatomic) UIImageView *imageView;       // The photo / 照片
 @property (weak, nonatomic) UIImageView *selectImageView;
 @property (weak, nonatomic) UILabel *indexLabel;
 @property (weak, nonatomic) UIView *bottomView;
@@ -25,6 +24,7 @@
 @property (nonatomic, strong) TZProgressView *progressView;
 @property (nonatomic, assign) int32_t bigImageRequestID;
 @property (nonatomic, assign) NSUInteger thumbnailGeneration;
+@property (nonatomic, assign) BOOL showingReloadPlaceholder;
 @end
 
 @implementation TZAssetCell
@@ -35,19 +35,30 @@
     return self;
 }
 
+- (TZImageManager *)imageManager {
+    return [TZImageManager manager];
+}
+
 - (void)setModel:(TZAssetModel *)model {
     _model = model;
     NSUInteger generation = ++_thumbnailGeneration;
     if (self.imageRequestID) {
         [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
     }
-    if (![self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
+    if (_reloadPlaceholder) {
+        _showingReloadPlaceholder = YES;
+        self.imageView.image = _reloadPlaceholder;
+        _reloadPlaceholder = nil;
+    } else if (![self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
+        _showingReloadPlaceholder = NO;
         self.imageView.image = nil;
     }
     self.representedAssetIdentifier = model.asset.localIdentifier;
-    self.imageRequestID = [[TZImageManager manager] getPhotoWithAsset:model.asset photoWidth:self.tz_width completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
+    self.imageRequestID = [self.imageManager getPhotoWithAsset:model.asset photoWidth:self.tz_width completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
         if (generation != self.thumbnailGeneration) return;
-        if (photo) {
+        // 最终请求失败时只清除旧占位图，保留本次请求已返回的低清图。
+        if (photo || (!isDegraded && self.showingReloadPlaceholder)) {
+            self.showingReloadPlaceholder = NO;
             self.imageView.image = photo;
             [self setNeedsLayout];
         }
