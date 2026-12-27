@@ -24,6 +24,8 @@
 @interface TZPhotoPickerController ()<UICollectionViewDataSource,UICollectionViewDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate, PHPhotoLibraryChangeObserver> {
     NSMutableArray *_models;
     NSUInteger _assetFetchGeneration;
+    BOOL _fullReloadPending;
+    NSMutableSet<NSString *> *_pendingChangedAssetIDs;
     
     UIView *_bottomToolBar;
     UIButton *_previewButton;
@@ -123,6 +125,21 @@ static CGFloat itemMargin = 5;
 }
 
 - (void)fetchAssetModels {
+    [self fetchAssetModelsForChanges:nil];
+}
+
+- (void)fetchAssetModelsForChanges:(NSArray<PHAsset *> *)changes {
+    // 旧请求可能被 generation 丢弃。合并尚未显示的变化，且不能把全量刷新降为局部刷新。
+    if (!changes.count) {
+        _fullReloadPending = YES;
+        _pendingChangedAssetIDs = nil;
+    } else if (!_fullReloadPending) {
+        if (!_pendingChangedAssetIDs) _pendingChangedAssetIDs = [NSMutableSet set];
+        for (PHAsset *asset in changes) {
+            [_pendingChangedAssetIDs addObject:asset.localIdentifier];
+        }
+    }
+
     TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
     TZAlbumModel *album = self.model;
     PHFetchResult *result = album.result;
@@ -152,6 +169,12 @@ static CGFloat itemMargin = 5;
     dispatch_async(dispatch_get_main_queue(), ^{
         // 相册连续变化时，忽略晚到的旧结果。数据源和列表必须在同一次主线程任务中更新。
         if (generation != self->_assetFetchGeneration) return;
+        NSSet *changedIDs = self->_pendingChangedAssetIDs;
+        self->_pendingChangedAssetIDs = nil;
+        self->_fullReloadPending = NO;
+        if (changedIDs.count && album == self.model &&
+            [self updateGridWithModels:assetModels changedIDs:changedIDs]) return;
+
         self->_model = album;
         self->_models = assetModels;
         TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
@@ -163,6 +186,55 @@ static CGFloat itemMargin = 5;
         [self configBottomToolBar];
         [self prepareScrollCollectionViewToBottom];
     });
+}
+
+// 保留 Cell、预览页和已选列表持有的模型，以及勾选和 iCloud 状态。
+- (void)updateModel:(TZAssetModel *)model fromModel:(TZAssetModel *)fresh {
+    model.asset = fresh.asset;
+    model.type = fresh.type;
+    model.timeLength = fresh.timeLength;
+}
+
+- (BOOL)updateGridWithModels:(NSArray<TZAssetModel *> *)models changedIDs:(NSSet<NSString *> *)changedIDs {
+    if (!_collectionView || _collectionView.hidden || _shouldScrollToBottom ||
+        _models.count != models.count || _collectionView.numberOfSections != 1 ||
+        [_collectionView numberOfItemsInSection:0] != [self getAllCellCount]) return NO;
+
+    // 代理和尺寸过滤可能改变展示顺序或成员。先验证整个列表，再修改任何模型。
+    NSMutableIndexSet *changedIndexes = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < models.count; i++) {
+        TZAssetModel *current = _models[i];
+        NSString *identifier = models[i].asset.localIdentifier;
+        if (![current.asset.localIdentifier isEqualToString:identifier]) return NO;
+        if ([changedIDs containsObject:identifier]) [changedIndexes addIndex:i];
+    }
+
+    TZImagePickerController *picker = (TZImagePickerController *)self.navigationController;
+    NSInteger offset = picker.sortAscendingByModificationDate ? 0 : [self getAllCellCount] - _models.count;
+    NSMutableDictionary<NSString *, TZAssetModel *> *updates = [NSMutableDictionary dictionary];
+    NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
+    [changedIndexes enumerateIndexesUsingBlock:^(NSUInteger index, BOOL *stop) {
+        TZAssetModel *fresh = models[index];
+        [self updateModel:self->_models[index] fromModel:fresh];
+        updates[fresh.asset.localIdentifier] = fresh;
+        [paths addObject:[NSIndexPath indexPathForItem:index + offset inSection:0]];
+    }];
+    // 外部预选和其他相册中的选中项可能与网格中的模型不是同一对象。
+    for (TZAssetModel *selected in picker.selectedModels) {
+        TZAssetModel *fresh = updates[selected.asset.localIdentifier];
+        if (fresh) [self updateModel:selected fromModel:fresh];
+    }
+
+    if (paths.count) {
+        [UIView performWithoutAnimation:^{
+            if (@available(iOS 15, *)) {
+                [self.collectionView reconfigureItemsAtIndexPaths:paths];
+            } else {
+                [self.collectionView reloadItemsAtIndexPaths:paths];
+            }
+        }];
+    }
+    return YES;
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -1145,7 +1217,9 @@ static CGFloat itemMargin = 5;
     dispatch_async(dispatch_get_main_queue(), ^{
         PHFetchResultChangeDetails *changeDetail = [changeInstance changeDetailsForFetchResult:self.model.result];
         if (changeDetail == nil) return;
-        if ([[TZImageManager manager] isPHAuthorizationStatusLimited]) {
+        BOOL limited = [[TZImageManager manager] isPHAuthorizationStatusLimited];
+        BOOL incremental = changeDetail.hasIncrementalChanges;
+        if (limited) {
             NSArray *changedObjects = [changeDetail changedObjects];
             changeDetail = [PHFetchResultChangeDetails changeDetailsFromFetchResult:self.model.result toFetchResult:changeDetail.fetchResultAfterChanges changedObjects:changedObjects];
             if (changeDetail && changeDetail.removedObjects.count) {
@@ -1153,20 +1227,26 @@ static CGFloat itemMargin = 5;
             }
         }
 
-        if (changeDetail.hasIncrementalChanges == NO) {
+        if (!incremental || !changeDetail.hasIncrementalChanges) {
             [self.model refreshFetchResult];
             [self fetchAssetModels];
-        } else {
-            NSInteger insertedCount = changeDetail.insertedObjects.count;
-            NSInteger removedCount = changeDetail.removedObjects.count;
-            NSInteger changedCount = changeDetail.changedObjects.count;
-            if (insertedCount > 0 || removedCount > 0 || changedCount > 0) {
-                self.model.result = changeDetail.fetchResultAfterChanges;
-                self.model.count = changeDetail.fetchResultAfterChanges.count;
-                [self fetchAssetModels];
-            }
+            return;
         }
+        [self applyIncrementalChanges:changeDetail limited:limited];
     });
+}
+
+- (void)applyIncrementalChanges:(PHFetchResultChangeDetails<PHAsset *> *)details limited:(BOOL)limited {
+    self.model.result = details.fetchResultAfterChanges;
+    self.model.count = self.model.result.count;
+    BOOL structural = details.hasMoves || details.insertedObjects.count || details.removedObjects.count;
+    if (!structural && !details.changedObjects.count) return;
+
+    if (!structural && limited && _authorizationLimited && self.model.isCameraRoll && !self.isFirstAppear) {
+        [self fetchAssetModelsForChanges:details.changedObjects];
+    } else {
+        [self fetchAssetModels];
+    }
 }
 
 - (void)handleRemovedAssets:(NSArray<PHAsset *> *)removedObjects {

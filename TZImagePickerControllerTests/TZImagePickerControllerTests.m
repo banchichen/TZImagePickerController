@@ -136,6 +136,7 @@
 @property (nonatomic, strong) TZCollectionView *collectionView;
 - (void)applyModels:(NSArray<TZAssetModel *> *)models forAlbum:(TZAlbumModel *)album generation:(NSUInteger)generation;
 - (void)scrollCollectionViewToBottom;
+- (void)applyIncrementalChanges:(PHFetchResultChangeDetails *)details limited:(BOOL)limited;
 @end
 
 @interface TZCameraRollTestManager : TZImageManager
@@ -174,6 +175,43 @@
 
 - (void)scrollToItemAtIndexPath:(NSIndexPath *)indexPath atScrollPosition:(UICollectionViewScrollPosition)position animated:(BOOL)animated {
     self.scrollTarget = indexPath;
+}
+@end
+
+// Simulate the normalized PhotoKit details without relying on the simulator's library.
+@interface TZGridChanges : NSObject
+@property (nonatomic, copy) NSArray *fetchResultAfterChanges;
+@property (nonatomic, copy) NSArray *changedObjects;
+@property (nonatomic, copy) NSArray *insertedObjects;
+@property (nonatomic, copy) NSArray *removedObjects;
+@property (nonatomic) BOOL hasMoves;
+@end
+
+@implementation TZGridChanges
+@end
+
+@interface TZChangeTestGrid : TZScrollTestCollectionView
+@property (nonatomic) NSUInteger fullReloads;
+@property (nonatomic) NSUInteger hides;
+@property (nonatomic, copy) NSArray<NSIndexPath *> *updatedPaths;
+@property (nonatomic, strong) XCTestExpectation *updated;
+@end
+
+@implementation TZChangeTestGrid
+- (void)setHidden:(BOOL)hidden {
+    if (hidden) self.hides++;
+    [super setHidden:hidden];
+}
+- (void)reloadData {
+    self.fullReloads++;
+    [self.updated fulfill];
+}
+- (void)reloadItemsAtIndexPaths:(NSArray<NSIndexPath *> *)paths {
+    self.updatedPaths = paths;
+    [self.updated fulfill];
+}
+- (void)reconfigureItemsAtIndexPaths:(NSArray<NSIndexPath *> *)paths {
+    [self reloadItemsAtIndexPaths:paths];
 }
 @end
 
@@ -286,6 +324,169 @@
         });
     });
     [self waitForExpectationsWithTimeout:2 handler:nil];
+}
+
+- (void)testLimitedChangesKeepSelectionAndAccountForLeadingCells {
+    [self verifyLimitedChangesAscending:YES burst:NO];
+    [self verifyLimitedChangesAscending:NO burst:NO];
+}
+
+- (void)testConsecutiveLimitedChangesRefreshBothAssets {
+    [self verifyLimitedChangesAscending:NO burst:YES];
+}
+
+- (void)verifyLimitedChangesAscending:(BOOL)ascending burst:(BOOL)burst {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:ascending];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    NSArray<TZAssetModel *> *original = [controller valueForKey:@"models"];
+    TZAssetModel *first = original.firstObject;
+    TZAssetModel *second = original.lastObject;
+    first.isSelected = YES;
+    first.iCloudFailed = YES;
+    second.isSelected = YES;
+    // The caller preselected B before the grid was loaded, so its model is separate.
+    picker.selectedAssets = [NSMutableArray arrayWithObject:second.asset];
+    [picker addSelectedModel:first];
+    NSArray *selection = picker.selectedAssetIds.copy;
+
+    TZTestPhotoAsset *a = (id)first.asset;
+    TZTestPhotoAsset *b = [TZTestPhotoAsset new];
+    b.localIdentifier = second.asset.localIdentifier;
+    TZTestVideoAsset *video = [(id)controller.model.result objectAtIndex:1];
+    if (burst) {
+        a = [TZTestPhotoAsset new];
+        a.localIdentifier = first.asset.localIdentifier;
+        TZGridChanges *earlier = [TZGridChanges new];
+        earlier.fetchResultAfterChanges = @[a, video, second.asset];
+        earlier.changedObjects = @[a];
+        [controller applyIncrementalChanges:(id)earlier limited:YES];
+    }
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[a, video, b]; // Video filtered out before indexing.
+    change.changedObjects = @[b];
+    [controller applyIncrementalChanges:(id)change limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    XCTAssertEqual(grid.fullReloads, 0u);
+    XCTAssertEqual(grid.hides, 0u);
+    XCTAssertNil(grid.scrollTarget);
+    NSInteger offset = ascending ? 0 : 2;
+    NSIndexPath *pathA = [NSIndexPath indexPathForItem:offset inSection:0];
+    NSIndexPath *pathB = [NSIndexPath indexPathForItem:offset + 1 inSection:0];
+    XCTAssertEqualObjects(grid.updatedPaths, (burst ? @[pathA, pathB] : @[pathB]));
+    XCTAssertEqualObjects([controller valueForKey:@"models"], original);
+    XCTAssertTrue(first.isSelected && first.iCloudFailed && second.isSelected);
+    XCTAssertEqual(first.asset, (id)a);
+    XCTAssertEqual(second.asset, (id)b);
+    XCTAssertEqualObjects(picker.selectedAssetIds, selection);
+    TZAssetModel *preselected = picker.selectedModels.firstObject;
+    XCTAssertNotEqual(preselected, second);
+    XCTAssertEqual(preselected.asset, (id)b);
+    XCTAssertEqual(controller.model.result, (id)change.fetchResultAfterChanges);
+}
+
+- (TZPhotoRequestTestPicker *)limitedPickerWithController:(TZPhotoPickerController *)controller ascending:(BOOL)ascending {
+    TZImagePickerConfig *config = [TZImagePickerConfig sharedInstance];
+    BOOL images = config.allowPickingImage, videos = config.allowPickingVideo;
+    BOOL sort = [TZImageManager manager].sortAscendingByModificationDate;
+    [self addTeardownBlock:^{
+        config.allowPickingImage = images;
+        config.allowPickingVideo = videos;
+        [TZImageManager manager].sortAscendingByModificationDate = sort;
+    }];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:controller];
+    picker.sortAscendingByModificationDate = ascending;
+    picker.allowPickingImage = YES;
+    picker.allowPickingVideo = NO;
+    picker.maxImagesCount = 3;
+    controller.columnNumber = 4;
+    [controller loadViewIfNeeded];
+    controller.isFirstAppear = NO;
+    [controller setValue:@YES forKey:@"showTakePhotoBtn"];
+    [controller setValue:@YES forKey:@"authorizationLimited"];
+    [controller setValue:@NO forKey:@"shouldScrollToBottom"];
+    TZAssetModel *a = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    TZAssetModel *b = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    [controller setValue:[@[a, b] mutableCopy] forKey:@"models"];
+    controller.model = [TZAlbumModel new];
+    controller.model.isCameraRoll = YES;
+    controller.model.result = (id)@[a.asset, [TZTestVideoAsset new], b.asset];
+    controller.model.count = 3;
+    TZChangeTestGrid *grid = [[TZChangeTestGrid alloc] initWithFrame:CGRectZero collectionViewLayout:[UICollectionViewFlowLayout new]];
+    grid.displayedCount = 4;
+    grid.fullReloads = grid.hides = 0;
+    grid.updated = [self expectationWithDescription:@"Grid updated"];
+    controller.collectionView = grid;
+    return picker;
+}
+
+- (void)testLimitedChangeFallsBackWhenFilteringChangesMembership {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    TZAssetModel *first = [[controller valueForKey:@"models"] firstObject];
+    picker.selectedAssets = [NSMutableArray arrayWithObject:first.asset];
+    TZTestVideoAsset *filtered = [TZTestVideoAsset new];
+    TZAssetModel *last = [[controller valueForKey:@"models"] lastObject];
+    filtered.localIdentifier = last.asset.localIdentifier;
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[first.asset, [TZTestVideoAsset new], filtered];
+    change.changedObjects = @[filtered];
+    [controller applyIncrementalChanges:(id)change limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(grid.fullReloads, 1u);
+    XCTAssertNil(grid.updatedPaths);
+    NSArray<TZAssetModel *> *current = [controller valueForKey:@"models"];
+    XCTAssertEqual(current.count, 1u);
+    XCTAssertTrue(current.firstObject.isSelected);
+    XCTAssertEqual(picker.selectedModels.count, 1u);
+}
+
+- (void)testLimitedChangeWithSameCountButDifferentIDsDoesNotPartiallyMutateOldModels {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    NSArray *before = (id)controller.model.result;
+    TZAssetModel *original = [[controller valueForKey:@"models"] firstObject];
+    TZTestPhotoAsset *edited = [TZTestPhotoAsset new];
+    edited.localIdentifier = original.asset.localIdentifier;
+    TZTestPhotoAsset *nowVisible = [TZTestPhotoAsset new];
+    nowVisible.localIdentifier = [before[1] localIdentifier];
+    TZTestVideoAsset *nowHidden = [TZTestVideoAsset new];
+    nowHidden.localIdentifier = [before[2] localIdentifier];
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[edited, nowVisible, nowHidden];
+    change.changedObjects = change.fetchResultAfterChanges;
+    [controller applyIncrementalChanges:(id)change limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    NSArray<TZAssetModel *> *current = [controller valueForKey:@"models"];
+    XCTAssertEqual(grid.fullReloads, 1u);
+    XCTAssertNil(grid.updatedPaths);
+    XCTAssertEqual(original.asset, before[0]);
+    XCTAssertEqual(current.firstObject.asset, (id)edited);
+    XCTAssertEqual(current.lastObject.asset, (id)nowVisible);
+    XCTAssertEqual(picker.topViewController, controller);
+}
+
+- (void)testMoveOnlyChangeCannotBeDowngradedByLaterEdit {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    TZGridChanges *move = [TZGridChanges new];
+    NSArray *before = (id)controller.model.result;
+    move.fetchResultAfterChanges = @[before[1], before[0], before[2]];
+    move.hasMoves = YES; // The move affects a filtered asset, so displayed order stays the same.
+    [controller applyIncrementalChanges:(id)move limited:YES];
+    TZGridChanges *edit = [TZGridChanges new];
+    edit.fetchResultAfterChanges = move.fetchResultAfterChanges;
+    edit.changedObjects = @[edit.fetchResultAfterChanges.lastObject];
+    [controller applyIncrementalChanges:(id)edit limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(grid.fullReloads, 1u);
+    XCTAssertNil(grid.updatedPaths);
+    XCTAssertEqual(picker.topViewController, controller);
 }
 
 - (void)testDelayedScrollUsesDisplayedItemCount {
