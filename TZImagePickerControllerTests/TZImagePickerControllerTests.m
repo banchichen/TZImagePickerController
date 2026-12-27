@@ -200,6 +200,17 @@
 - (TZAssetModel *)model { return self.representedModel; }
 @end
 
+@interface TZByteCountTestController : TZPhotoPickerController
+@property (nonatomic, strong) PHAsset *countedAsset;
+@end
+
+@implementation TZByteCountTestController
+- (void)getSelectedPhotoBytes {
+    TZImagePickerController *picker = (id)self.navigationController;
+    self.countedAsset = picker.selectedModels.firstObject.asset;
+}
+@end
+
 @interface TZChangeTestGrid : TZScrollTestCollectionView
 @property (nonatomic) NSUInteger fullReloads;
 @property (nonatomic) NSUInteger hides;
@@ -506,11 +517,44 @@
         XCTAssertEqual(model.asset, original);
         XCTAssertNil(grid.updatedPaths);
         [picker popViewControllerAnimated:NO];
-        [controller viewDidAppear:NO];
+        [controller beginAppearanceTransition:YES animated:NO];
+        [controller endAppearanceTransition];
     });
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqual(model.asset, (id)edited);
     XCTAssertEqualObjects(grid.updatedPaths, @[[NSIndexPath indexPathForItem:0 inSection:0]]);
+}
+
+- (void)testLimitedEditDuringPreviewInvalidatesFetchBeforeViewDidAppear {
+    TZByteCountTestController *controller = [TZByteCountTestController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    [controller setValue:@YES forKey:@"isSelectOriginalPhoto"];
+    NSArray<TZAssetModel *> *models = [controller valueForKey:@"models"];
+    TZAssetModel *first = models.firstObject;
+    first.isSelected = YES;
+    picker.selectedAssets = [NSMutableArray arrayWithObject:first.asset];
+    PHAsset *original = first.asset;
+    TZTestPhotoAsset *edited = [TZTestPhotoAsset new];
+    edited.localIdentifier = original.localIdentifier;
+    TZGridChanges *change = [TZGridChanges new];
+    change.fetchResultAfterChanges = @[edited, models.lastObject.asset];
+    change.changedObjects = @[edited];
+
+    // A previous fetch finishes during the pop transition, before the grid appears.
+    NSUInteger previous = [[controller valueForKey:@"assetFetchGeneration"] unsignedIntegerValue];
+    [picker pushViewController:[TZPhotoPreviewController new] animated:NO];
+    [controller applyIncrementalChanges:(id)change limited:YES];
+    [picker popViewControllerAnimated:NO];
+    XCTAssertEqual(picker.topViewController, controller);
+    [controller applyModels:models forAlbum:controller.model generation:previous];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XCTAssertNil([(TZChangeTestGrid *)controller.collectionView updatedPaths]);
+        [controller beginAppearanceTransition:YES animated:NO];
+        [controller endAppearanceTransition];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(first.asset, (id)edited);
+    XCTAssertEqual(controller.countedAsset, (id)edited);
 }
 
 - (void)testLimitedChangeFallsBackWhenFilteringChangesMembership {

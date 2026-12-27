@@ -139,7 +139,11 @@ static CGFloat itemMargin = 5;
             [_pendingChangedAssetIDs addObject:asset.localIdentifier];
         }
         // 预览和裁剪页持有同一批模型。返回网格后再更新，避免旧预览图配上新资源。
-        if (self.navigationController.topViewController != self) return;
+        if (self.navigationController.topViewController != self) {
+            // 返回转场中，旧结果可能在网格恢复为栈顶后、viewDidAppear 前到达。
+            ++_assetFetchGeneration;
+            return;
+        }
     }
     [self loadAssetModels];
 }
@@ -245,7 +249,6 @@ static CGFloat itemMargin = 5;
             model.isSelected = [selectedIDs containsObject:model.asset.localIdentifier];
         }
         [_collectionView reloadData];
-        [self refreshBottomToolBarStatus];
     } else if (paths.count) {
         [UIView performWithoutAnimation:^{
             if (@available(iOS 15, *)) {
@@ -255,6 +258,8 @@ static CGFloat itemMargin = 5;
             }
         }];
     }
+    // 即使勾选项不变，编辑也可能改变原图大小。
+    if (selectionChanged || _isSelectOriginalPhoto) [self refreshBottomToolBarStatus];
     return YES;
 }
 
