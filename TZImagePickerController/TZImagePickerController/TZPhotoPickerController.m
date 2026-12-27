@@ -258,8 +258,8 @@ static CGFloat itemMargin = 5;
             }
         }];
     }
-    // 即使勾选项不变，编辑也可能改变原图大小。
-    if (selectionChanged || _isSelectOriginalPhoto) [self refreshBottomToolBarStatus];
+    // 工具栏还要反映网格之外的预选项和编辑后的原图大小。
+    [self refreshBottomToolBarStatus];
     return YES;
 }
 

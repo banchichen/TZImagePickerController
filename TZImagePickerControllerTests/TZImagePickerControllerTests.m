@@ -464,6 +464,27 @@
     XCTAssertEqual(grid.hides, 0u);
 }
 
+- (void)testLimitedEditRefreshesToolbarForSelectionOutsideGrid {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    UILabel *count = [UILabel new];
+    count.text = @"0";
+    UIButton *done = [UIButton new];
+    done.enabled = NO;
+    [controller setValue:count forKey:@"numberLabel"];
+    [controller setValue:done forKey:@"doneButton"];
+    picker.selectedAssets = [NSMutableArray arrayWithObject:[TZTestPhotoAsset new]];
+    TZGridChanges *edit = [TZGridChanges new];
+    edit.fetchResultAfterChanges = (id)controller.model.result;
+    edit.changedObjects = @[edit.fetchResultAfterChanges.firstObject];
+    [controller applyIncrementalChanges:(id)edit limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    XCTAssertEqualObjects(count.text, @"1");
+    XCTAssertTrue(done.enabled);
+    XCTAssertEqual([(TZChangeTestGrid *)controller.collectionView fullReloads], 0u);
+}
+
 - (void)testLimitedEditRefreshesUnchangedBadgeAfterReorderingPreselection {
     TZPhotoPickerController *controller = [TZPhotoPickerController new];
     TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
