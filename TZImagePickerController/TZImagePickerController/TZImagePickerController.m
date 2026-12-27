@@ -1118,7 +1118,16 @@
             break;
         }
     }
-    _languageBundle = [NSBundle bundleWithPath:[[NSBundle tz_imagePickerBundle] pathForResource:usedLanguage ofType:@"lproj"]];
+    // 接入方可能精简了语言包，不能假设支持的语言都有对应资源。
+    _languageBundle = [self tz_bundleForLanguage:usedLanguage];
+    if (!_languageBundle && ![usedLanguage isEqualToString:@"en"]) {
+        _languageBundle = [self tz_bundleForLanguage:@"en"];
+    }
+}
+
+- (NSBundle *)tz_bundleForLanguage:(NSString *)language {
+    NSString *path = [[NSBundle tz_imagePickerBundle] pathForResource:language ofType:@"lproj"];
+    return path.length ? [NSBundle bundleWithPath:path] : nil;
 }
 
 @end

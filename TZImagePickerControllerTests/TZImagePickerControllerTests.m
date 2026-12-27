@@ -12,6 +12,10 @@
 #import "../TZImagePickerController/TZImagePickerController/TZPhotoPickerController.h"
 #import "../TZImagePickerController/TZImagePickerController/TZImageRequestOperation.h"
 
+@interface TZImagePickerConfig (LanguageTests)
+@property (nonatomic, strong) NSSet *supportedLanguages;
+@end
+
 @interface TZPhotoPickerController (PhotoRequestTests)
 @property (nonatomic, strong) NSOperationQueue *operationQueue;
 @property (nonatomic, assign) BOOL isFetchingMedia;
@@ -187,6 +191,55 @@
 - (void)tearDown {
     // Put teardown code here. This method is called after the invocation of each test method in the class.
     [super tearDown];
+}
+
+- (void)testMissingSupportedLanguageFallsBackToEnglish {
+    // Simulate a supported language stripped from the app without changing the shipped bundle.
+    TZImagePickerConfig *config = [TZImagePickerConfig new];
+    config.supportedLanguages = [NSSet setWithObjects:@"zh-Hans", @"tz-missing", @"en", nil];
+    config.preferredLanguage = @"zh-Hans-CN";
+    XCTAssertEqualObjects(config.languageBundle.bundlePath.lastPathComponent, @"zh-Hans.lproj");
+
+    config.preferredLanguage = @"tz-missing";
+    XCTAssertEqualObjects(config.languageBundle.bundlePath.lastPathComponent, @"en.lproj");
+    XCTAssertEqualObjects(config.preferredLanguage, @"tz-missing");
+    config.preferredLanguage = @"zh-Hans";
+    XCTAssertEqualObjects(config.languageBundle.bundlePath.lastPathComponent, @"zh-Hans.lproj");
+}
+
+- (void)testClearingPreferredLanguageRestoresSystemLanguageAfterCustomBundle {
+    TZImagePickerConfig *config = [TZImagePickerConfig sharedInstance];
+    NSString *previousLanguage = config.preferredLanguage;
+    NSBundle *previousBundle = config.languageBundle;
+    [self addTeardownBlock:^{
+        config.preferredLanguage = previousLanguage;
+        config.languageBundle = previousBundle;
+    }];
+
+    config.preferredLanguage = NSLocale.preferredLanguages.firstObject;
+    NSString *systemPath = config.languageBundle.bundlePath;
+    XCTAssertNotNil(systemPath);
+    NSBundle *custom = [NSBundle bundleWithPath:[[NSBundle tz_imagePickerBundle] pathForResource:@"zh-Hans" ofType:@"lproj"]];
+    config.preferredLanguage = @"en";
+    config.languageBundle = custom;
+    XCTAssertEqualObjects([NSBundle tz_localizedStringForKey:@"Cancel"], @"取消");
+    config.preferredLanguage = nil;
+    XCTAssertEqualObjects(config.languageBundle.bundlePath, systemPath);
+    config.preferredLanguage = @"";
+    XCTAssertEqualObjects(config.languageBundle.bundlePath, systemPath);
+}
+
+- (void)testMissingLanguageBundlePreservesDefaultAndFormatKey {
+    TZImagePickerConfig *config = [TZImagePickerConfig sharedInstance];
+    NSBundle *previous = config.languageBundle;
+    [self addTeardownBlock:^{ config.languageBundle = previous; }];
+    config.languageBundle = nil;
+    XCTAssertEqualObjects([NSBundle tz_localizedStringForKey:@"Cancel" value:@"Back"], @"Back");
+    NSString *format = [NSBundle tz_localizedStringForKey:@"Select a maximum of %zd photos"];
+    XCTAssertEqualObjects(format, @"Select a maximum of %zd photos");
+    if (format) {
+        XCTAssertEqualObjects(([NSString stringWithFormat:format, (NSInteger)3]), @"Select a maximum of 3 photos");
+    }
 }
 
 - (void)testCameraRollCallbackDistinguishesMissingAndEmptyAlbums {
