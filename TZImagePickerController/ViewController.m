@@ -356,19 +356,13 @@
     imagePickerVc.showSelectBtn = NO;
     imagePickerVc.allowCrop = self.allowCropSwitch.isOn;
     imagePickerVc.needCircleCrop = self.needCircleCropSwitch.isOn;
-    // 设置竖屏下的裁剪尺寸
-    NSInteger left = 30;
-    NSInteger widthHeight = self.view.tz_width - 2 * left;
-    NSInteger top = (self.view.tz_height - widthHeight) / 2;
-    if ([TZCommonTools tz_isLandscape]) {
-        top = 30;
-        widthHeight = self.view.tz_height - 2 * left;
-        left = (self.view.tz_width - widthHeight) / 2;
+    // 按当前窗口的短边留出两侧各 30 pt 的边距，分屏时窗口与屏幕方向可能不同。
+    CGSize size = self.view.bounds.size;
+    CGFloat side = MIN(size.width, size.height) - 2 * 30;
+    if (side > 0) {
+        imagePickerVc.cropRect = CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side);
     }
-    imagePickerVc.cropRect = CGRectMake(left, top, widthHeight, widthHeight);
     imagePickerVc.scaleAspectFillCrop = YES;
-    // 设置横屏下的裁剪尺寸
-    // imagePickerVc.cropRectLandscape = CGRectMake((self.view.tz_height - widthHeight) / 2, left, widthHeight, widthHeight);
     /*
      [imagePickerVc setCropViewSettingBlock:^(UIView *cropView) {
      cropView.layer.borderColor = [UIColor redColor].CGColor;
