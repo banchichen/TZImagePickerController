@@ -47,10 +47,12 @@
     }
     if (_reloadPlaceholder) {
         _displayedReloadPlaceholder = _reloadPlaceholder;
+        _libraryThumbnail = _reloadPlaceholder;
         self.imageView.image = _reloadPlaceholder;
         _reloadPlaceholder = nil;
     } else if (![self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
         _displayedReloadPlaceholder = nil;
+        _libraryThumbnail = nil;
         self.imageView.image = nil;
     }
     self.representedAssetIdentifier = model.asset.localIdentifier;
@@ -61,6 +63,7 @@
             UIImage *placeholder = self.displayedReloadPlaceholder;
             self.displayedReloadPlaceholder = nil;
             if (photo || (placeholder && self.imageView.image == placeholder)) {
+                self.libraryThumbnail = photo;
                 self.imageView.image = photo;
                 [self setNeedsLayout];
             }

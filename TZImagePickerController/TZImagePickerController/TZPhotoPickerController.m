@@ -206,8 +206,10 @@ static CGFloat itemMargin = 5;
         NSMutableDictionary<NSString *, UIImage *> *images = [NSMutableDictionary dictionary];
         for (TZAssetCell *cell in _collectionView.visibleCells) {
             if (![cell isKindOfClass:TZAssetCell.class]) continue;
-            if (cell.representedAssetIdentifier && cell.imageView.image) {
-                images[cell.representedAssetIdentifier] = cell.imageView.image;
+            // 业务方可能反复设置同一张自定义图，不能把它当成下次请求失败时要清除的占位图。
+            UIImage *thumbnail = cell.libraryThumbnail;
+            if (cell.representedAssetIdentifier && thumbnail && cell.imageView.image == thumbnail) {
+                images[cell.representedAssetIdentifier] = thumbnail;
             }
         }
         _reloadThumbnails = images;

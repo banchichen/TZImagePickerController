@@ -689,6 +689,40 @@
     XCTAssertEqual(cell.imageView.image, custom);
 }
 
+- (void)testLimitedReloadKeepsSameCachedCustomImageAcrossFailures {
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithThumbnailGrid];
+    TZPhotoPickerController *controller = (id)picker.topViewController;
+    TZCollectionView *grid = controller.collectionView;
+    TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    [controller setValue:[NSMutableArray arrayWithObject:model] forKey:@"models"];
+
+    // The host uses the same cached UIImage instance every time the cell is configured.
+    UIImage *custom = [self thumbnailWithColor:UIColor.blueColor];
+    picker.assetCellDidSetModelBlock = ^(TZAssetCell *cell, UIImageView *imageView, UIImageView *selectImageView,
+                                        UILabel *indexLabel, UIView *bottomView, UILabel *timeLength, UIImageView *videoImgView) {
+        imageView.image = custom;
+    };
+    NSIndexPath *path = [NSIndexPath indexPathForItem:0 inSection:0];
+    [grid reloadData];
+    [grid layoutIfNeeded];
+    TZThumbnailTestCell *first = (id)[grid cellForItemAtIndexPath:path];
+    [first finishThumbnail:nil];
+    XCTAssertEqual(first.imageView.image, custom);
+
+    XCTestExpectation *reloaded = [self expectationWithDescription:@"Cached fallback survives a second failure"];
+    [controller applyModels:@[model] forAlbum:controller.model generation:0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XCTAssertEqual(picker.topViewController, controller);
+        [grid layoutIfNeeded];
+        TZThumbnailTestCell *current = (id)[grid cellForItemAtIndexPath:path];
+        XCTAssertEqual(current.imageView.image, custom);
+        [current finishThumbnail:nil];
+        XCTAssertEqual(current.imageView.image, custom);
+        [reloaded fulfill];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
 - (void)testLimitedReloadKeepsDegradedThumbnailOnFinalFailure {
     TZThumbnailTestCell *cell = [[TZThumbnailTestCell alloc] initWithFrame:CGRectMake(0, 0, 60, 60)];
     cell.reloadPlaceholder = [self thumbnailWithColor:UIColor.purpleColor];
