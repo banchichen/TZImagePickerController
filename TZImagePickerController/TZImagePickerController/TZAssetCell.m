@@ -24,7 +24,7 @@
 @property (nonatomic, strong) TZProgressView *progressView;
 @property (nonatomic, assign) int32_t bigImageRequestID;
 @property (nonatomic, assign) NSUInteger thumbnailGeneration;
-@property (nonatomic, assign) BOOL showingReloadPlaceholder;
+@property (nonatomic, weak) UIImage *displayedReloadPlaceholder;
 @end
 
 @implementation TZAssetCell
@@ -46,21 +46,24 @@
         [[PHImageManager defaultManager] cancelImageRequest:self.imageRequestID];
     }
     if (_reloadPlaceholder) {
-        _showingReloadPlaceholder = YES;
+        _displayedReloadPlaceholder = _reloadPlaceholder;
         self.imageView.image = _reloadPlaceholder;
         _reloadPlaceholder = nil;
     } else if (![self.representedAssetIdentifier isEqualToString:model.asset.localIdentifier]) {
-        _showingReloadPlaceholder = NO;
+        _displayedReloadPlaceholder = nil;
         self.imageView.image = nil;
     }
     self.representedAssetIdentifier = model.asset.localIdentifier;
     self.imageRequestID = [self.imageManager getPhotoWithAsset:model.asset photoWidth:self.tz_width completion:^(UIImage *photo, NSDictionary *info, BOOL isDegraded) {
         if (generation != self.thumbnailGeneration) return;
-        // 最终请求失败时只清除旧占位图，保留本次请求已返回的低清图。
-        if (photo || (!isDegraded && self.showingReloadPlaceholder)) {
-            self.showingReloadPlaceholder = NO;
-            self.imageView.image = photo;
-            [self setNeedsLayout];
+        if (photo || !isDegraded) {
+            // 请求失败时只移除仍在显示的旧占位图，保留业务方替换的图片和本次请求的低清图。
+            UIImage *placeholder = self.displayedReloadPlaceholder;
+            self.displayedReloadPlaceholder = nil;
+            if (photo || (placeholder && self.imageView.image == placeholder)) {
+                self.imageView.image = photo;
+                [self setNeedsLayout];
+            }
         }
         if (!isDegraded) {
             [self hideProgressView];

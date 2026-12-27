@@ -212,9 +212,6 @@ static CGFloat itemMargin = 5;
         }
         _reloadThumbnails = images;
         [_collectionView reloadData];
-        // 在释放占位图之前完成可见 Cell 的配置。
-        [_collectionView layoutIfNeeded];
-        _reloadThumbnails = nil;
     } else {
         [_collectionView reloadData];
     }
@@ -227,6 +224,11 @@ static CGFloat itemMargin = 5;
     }
     
     _collectionView.contentSize = CGSizeMake(self.view.tz_width, (([self getAllCellCount] + self.columnNumber - 1) / self.columnNumber) * self.view.tz_width);
+    if (_reloadThumbnails) {
+        // 在写入预估高度后再布局，让实际内容高度决定滚动范围。
+        [_collectionView layoutIfNeeded];
+        _reloadThumbnails = nil;
+    }
     if (_models.count == 0) {
         [_collectionView addSubview:self.noDataLabel];
     } else if (_noDataLabel) {
