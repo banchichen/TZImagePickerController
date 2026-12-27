@@ -16,6 +16,36 @@
 #import "TZImageManager.h"
 #import "TZVideoCropController.h"
 
+static BOOL TZIsLandscapeSize(CGSize size) {
+    return size.width > size.height;
+}
+
+typedef NS_ENUM(NSUInteger, TZCropRectSource) {
+    TZCropRectSourceCustom,
+    TZCropRectSourceAwaitingWindow,
+    TZCropRectSourceDefault,
+    TZCropRectSourceCircle,
+};
+
+static CGRect TZCenteredCropRect(CGSize size, CGFloat side) {
+    return CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side);
+}
+
+static CGRect TZDefaultCropRect(CGSize size) {
+    return TZCenteredCropRect(size, MIN(size.width, size.height) * 2 / 3);
+}
+
+static CGSize TZCropReferenceSize(CGRect rect, CGSize original, CGSize presented) {
+    if (!CGRectContainsRect((CGRect){CGPointZero, presented}, rect)) return original;
+    if (!CGRectContainsRect((CGRect){CGPointZero, original}, rect)) return presented;
+
+    // 两个方向都能容纳时保留原参考尺寸，除非调用方按新窗口居中配置了裁剪框。
+    // 允许调用方将原点取整产生的半点偏差。
+    BOOL centered = fabs(CGRectGetMidX(rect) - presented.width / 2) <= 0.5 &&
+                    fabs(CGRectGetMidY(rect) - presented.height / 2) <= 0.5;
+    return centered ? presented : original;
+}
+
 @interface TZImagePickerController () {
     NSTimer *_timer;
     UILabel *_tipLabel;
@@ -23,6 +53,8 @@
     BOOL _pushPhotoPickerVc;
     BOOL _didPushPhotoPickerVc;
     CGRect _cropRect;
+    CGSize _cropRectReferenceSize;
+    TZCropRectSource _cropRectSource;
     
     UIButton *_progressHUD;
     UIView *_HUDContainer;
@@ -312,8 +344,8 @@
     self.iconThemeColor = [UIColor colorWithRed:31 / 255.0 green:185 / 255.0 blue:34 / 255.0 alpha:1.0];
     [self configDefaultBtnTitle];
     
-    CGFloat cropViewWH = MIN(self.view.tz_width, self.view.tz_height) / 3 * 2;
-    self.cropRect = CGRectMake((self.view.tz_width - cropViewWH) / 2, (self.view.tz_height - cropViewWH) / 2, cropViewWH, cropViewWH);
+    self.cropRect = TZDefaultCropRect(self.view.bounds.size);
+    _cropRectSource = TZCropRectSourceDefault;
 }
 
 - (void)configDefaultImageName {
@@ -528,32 +560,47 @@
 
 - (void)setCircleCropRadius:(NSInteger)circleCropRadius {
     _circleCropRadius = circleCropRadius;
-    self.cropRect = CGRectMake(self.view.tz_width / 2 - circleCropRadius, self.view.tz_height / 2 - _circleCropRadius, _circleCropRadius * 2, _circleCropRadius * 2);
+    self.cropRect = TZCenteredCropRect(self.view.bounds.size, circleCropRadius * 2);
+    _cropRectSource = TZCropRectSourceCircle;
 }
 
 - (void)setCropRect:(CGRect)cropRect {
     _cropRect = cropRect;
-    if ([TZCommonTools tz_isLandscape]) {
-        _cropRectLandscape = cropRect;
-        CGFloat widthHeight = cropRect.size.height;
-        _cropRectPortrait = CGRectMake(cropRect.origin.y, (self.view.tz_width - widthHeight) / 2, widthHeight, widthHeight);
-    } else {
-        _cropRectPortrait = cropRect;
-        CGFloat widthHeight = cropRect.size.width;
-        _cropRectLandscape = CGRectMake((self.view.tz_height - widthHeight) / 2, cropRect.origin.x, widthHeight, widthHeight);
-    }
+    UIWindow *window = self.view.window;
+    _cropRectReferenceSize = (window ?: self.view).bounds.size;
+    _cropRectSource = window ? TZCropRectSourceCustom : TZCropRectSourceAwaitingWindow;
+    // 未显式指定的方向按需推导，首次布局时保留调用方随后设置的自定义框。
+    _cropRectPortrait = CGRectNull;
+    _cropRectLandscape = CGRectNull;
+}
+
+- (CGRect)cropRectPortrait {
+    if (!CGRectIsNull(_cropRectPortrait)) return _cropRectPortrait;
+    if (!TZIsLandscapeSize(_cropRectReferenceSize)) return _cropRect;
+    CGFloat side = _cropRect.size.height;
+    return CGRectMake(_cropRect.origin.y, (_cropRectReferenceSize.width - side) / 2, side, side);
+}
+
+- (CGRect)cropRectLandscape {
+    if (!CGRectIsNull(_cropRectLandscape)) return _cropRectLandscape;
+    if (TZIsLandscapeSize(_cropRectReferenceSize)) return _cropRect;
+    CGFloat side = _cropRect.size.width;
+    return CGRectMake((_cropRectReferenceSize.height - side) / 2, _cropRect.origin.x, side, side);
 }
 
 - (CGRect)cropRect {
-    CGFloat screenHeight = [UIScreen mainScreen].bounds.size.height;
-    BOOL isFullScreen = self.view.tz_height == screenHeight;
-    if (isFullScreen) {
-        return _cropRect;
-    } else {
-        CGRect newCropRect = _cropRect;
-        newCropRect.origin.y -= ((screenHeight - self.view.tz_height) / 2);
-        return newCropRect;
+    UIWindow *window = self.view.window;
+    if (!window) return _cropRect;
+    CGSize size = self.view.bounds.size;
+    BOOL landscape = TZIsLandscapeSize(window.bounds.size);
+    // Sheet 的宽高都可能小于窗口。内部生成的框直接在可见区域居中，显式指定的框优先。
+    if (CGRectIsNull(landscape ? _cropRectLandscape : _cropRectPortrait)) {
+        if (_cropRectSource == TZCropRectSourceCircle) return TZCenteredCropRect(size, _cropRect.size.width);
+        if (_cropRectSource == TZCropRectSourceDefault) return TZDefaultCropRect(size);
     }
+    CGRect rect = landscape ? self.cropRectLandscape : self.cropRectPortrait;
+    rect.origin.y -= (window.bounds.size.height - size.height) / 2;
+    return rect;
 }
 
 - (void)setTimeout:(NSInteger)timeout {
@@ -704,14 +751,18 @@
             if (self.needShowStatusBar) [UIApplication sharedApplication].statusBarHidden = NO;
         }
     });
-    if (size.width > size.height) {
-        _cropRect = _cropRectLandscape;
-    } else {
-        _cropRect = _cropRectPortrait;
-    }
 }
 
 #pragma mark - Layout
+
+- (void)viewWillLayoutSubviews {
+    UIWindow *window = self.view.window;
+    if (_cropRectSource == TZCropRectSourceAwaitingWindow && window) {
+        _cropRectReferenceSize = TZCropReferenceSize(_cropRect, _cropRectReferenceSize, window.bounds.size);
+        _cropRectSource = TZCropRectSourceCustom;
+    }
+    [super viewWillLayoutSubviews];
+}
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -954,6 +1005,26 @@
 }
 @end
 
+static UIInterfaceOrientation TZActiveInterfaceOrientation(UIScreen *screen) API_AVAILABLE(ios(13.0)) {
+    UIWindowScene *activeScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        if (windowScene.screen != screen) continue;
+        // 无窗口参数的旧接口无法区分多个前台场景，避免依赖集合的遍历顺序。
+        if (activeScene) return UIInterfaceOrientationUnknown;
+        activeScene = windowScene;
+    }
+    if (!activeScene) return UIInterfaceOrientationUnknown;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if (@available(iOS 26.0, *)) {
+        return activeScene.effectiveGeometry.interfaceOrientation;
+    }
+#endif
+    return activeScene.interfaceOrientation;
+}
+
 @implementation TZCommonTools
 
 + (UIEdgeInsets)tz_safeAreaInsets {
@@ -986,11 +1057,12 @@
 }
 
 + (BOOL)tz_isLandscape {
-    if ([UIApplication sharedApplication].statusBarOrientation == UIDeviceOrientationLandscapeRight ||
-        [UIApplication sharedApplication].statusBarOrientation == UIDeviceOrientationLandscapeLeft) {
-        return true;
+    UIScreen *screen = UIScreen.mainScreen;
+    if (@available(iOS 13.0, *)) {
+        UIInterfaceOrientation orientation = TZActiveInterfaceOrientation(screen);
+        if (orientation != UIInterfaceOrientationUnknown) return UIInterfaceOrientationIsLandscape(orientation);
     }
-    return false;
+    return TZIsLandscapeSize(screen.bounds.size);
 }
 
 + (CGFloat)tz_statusBarHeight {
