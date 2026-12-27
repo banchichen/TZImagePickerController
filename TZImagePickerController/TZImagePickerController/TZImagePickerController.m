@@ -27,6 +27,8 @@ static BOOL TZIsLandscapeSize(CGSize size) {
     BOOL _pushPhotoPickerVc;
     BOOL _didPushPhotoPickerVc;
     CGRect _cropRect;
+    CGSize _cropRectReferenceSize;
+    BOOL _cropRectNeedsWindow;
     
     UIButton *_progressHUD;
     UIView *_HUDContainer;
@@ -316,8 +318,7 @@ static BOOL TZIsLandscapeSize(CGSize size) {
     self.iconThemeColor = [UIColor colorWithRed:31 / 255.0 green:185 / 255.0 blue:34 / 255.0 alpha:1.0];
     [self configDefaultBtnTitle];
     
-    CGFloat cropViewWH = MIN(self.view.tz_width, self.view.tz_height) / 3 * 2;
-    self.cropRect = CGRectMake((self.view.tz_width - cropViewWH) / 2, (self.view.tz_height - cropViewWH) / 2, cropViewWH, cropViewWH);
+    [self tz_setCenteredCropWithSide:MIN(self.view.bounds.size.width, self.view.bounds.size.height) * 2 / 3];
 }
 
 - (void)configDefaultImageName {
@@ -532,34 +533,48 @@ static BOOL TZIsLandscapeSize(CGSize size) {
 
 - (void)setCircleCropRadius:(NSInteger)circleCropRadius {
     _circleCropRadius = circleCropRadius;
-    self.cropRect = CGRectMake(self.view.tz_width / 2 - circleCropRadius, self.view.tz_height / 2 - _circleCropRadius, _circleCropRadius * 2, _circleCropRadius * 2);
+    [self tz_setCenteredCropWithSide:circleCropRadius * 2];
+}
+
+- (void)tz_setCenteredCropWithSide:(CGFloat)side {
+    CGSize size = (self.view.window ?: self.view).bounds.size;
+    self.cropRect = CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side);
+    // 内部生成的框已知所用的尺寸，即使展示前旋转也无需重新解释。
+    _cropRectNeedsWindow = NO;
 }
 
 - (void)setCropRect:(CGRect)cropRect {
     _cropRect = cropRect;
-    // 裁剪框使用选择器自身的坐标系，和旋转、分屏调整大小时的判断保持一致。
-    CGSize size = self.view.bounds.size;
-    if (TZIsLandscapeSize(size)) {
-        _cropRectLandscape = cropRect;
-        CGFloat side = cropRect.size.height;
-        _cropRectPortrait = CGRectMake(cropRect.origin.y, (size.width - side) / 2, side, side);
-    } else {
-        _cropRectPortrait = cropRect;
-        CGFloat side = cropRect.size.width;
-        _cropRectLandscape = CGRectMake((size.height - side) / 2, cropRect.origin.x, side, side);
-    }
+    UIWindow *window = self.view.window;
+    _cropRectReferenceSize = (window ?: self.view).bounds.size;
+    _cropRectNeedsWindow = !window;
+    // 未显式指定的方向按需推导，首次布局时保留调用方随后设置的自定义框。
+    _cropRectPortrait = CGRectNull;
+    _cropRectLandscape = CGRectNull;
+}
+
+- (CGRect)cropRectPortrait {
+    if (!CGRectIsNull(_cropRectPortrait)) return _cropRectPortrait;
+    if (!TZIsLandscapeSize(_cropRectReferenceSize)) return _cropRect;
+    CGFloat side = _cropRect.size.height;
+    return CGRectMake(_cropRect.origin.y, (_cropRectReferenceSize.width - side) / 2, side, side);
+}
+
+- (CGRect)cropRectLandscape {
+    if (!CGRectIsNull(_cropRectLandscape)) return _cropRectLandscape;
+    if (TZIsLandscapeSize(_cropRectReferenceSize)) return _cropRect;
+    CGFloat side = _cropRect.size.width;
+    return CGRectMake((_cropRectReferenceSize.height - side) / 2, _cropRect.origin.x, side, side);
 }
 
 - (CGRect)cropRect {
-    CGFloat screenHeight = [UIScreen mainScreen].bounds.size.height;
-    BOOL isFullScreen = self.view.tz_height == screenHeight;
-    if (isFullScreen) {
-        return _cropRect;
-    } else {
-        CGRect newCropRect = _cropRect;
-        newCropRect.origin.y -= ((screenHeight - self.view.tz_height) / 2);
-        return newCropRect;
-    }
+    UIWindow *window = self.view.window;
+    if (!window) return _cropRect;
+    // Sheet 展开或收起只改变可见高度，方向由承载它的窗口决定。
+    CGSize size = window.bounds.size;
+    CGRect rect = TZIsLandscapeSize(size) ? self.cropRectLandscape : self.cropRectPortrait;
+    rect.origin.y -= (size.height - self.view.bounds.size.height) / 2;
+    return rect;
 }
 
 - (void)setTimeout:(NSInteger)timeout {
@@ -710,10 +725,22 @@ static BOOL TZIsLandscapeSize(CGSize size) {
             if (self.needShowStatusBar) [UIApplication sharedApplication].statusBarHidden = NO;
         }
     });
-    _cropRect = TZIsLandscapeSize(size) ? _cropRectLandscape : _cropRectPortrait;
 }
 
 #pragma mark - Layout
+
+- (void)viewWillLayoutSubviews {
+    UIWindow *window = self.view.window;
+    if (_cropRectNeedsWindow && window) {
+        // 预加载的 view 可能仍是旧尺寸，优先按首次展示的窗口解释自定义框。
+        // 若框只适合旋转前的尺寸，保留原参考方向，由 getter 推导另一方向。
+        if (CGRectContainsRect(window.bounds, _cropRect)) {
+            _cropRectReferenceSize = window.bounds.size;
+        }
+        _cropRectNeedsWindow = NO;
+    }
+    [super viewWillLayoutSubviews];
+}
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
