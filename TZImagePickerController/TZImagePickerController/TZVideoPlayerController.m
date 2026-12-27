@@ -14,25 +14,70 @@
 #import "TZImagePickerController.h"
 #import "TZPhotoPreviewController.h"
 #import "TZVideoCropController.h"
+#import "../Private/TZVideoLoadError.h"
+
+static void *TZVideoItemStatusContext = &TZVideoItemStatusContext;
+
+@implementation TZVideoItemFailureObserver {
+    AVPlayerItem *_item;
+    void (^_handler)(NSError *);
+}
+
+- (instancetype)initWithItem:(AVPlayerItem *)item handler:(void (^)(NSError *))handler {
+    if ((self = [super init])) {
+        _item = item;
+        _handler = [handler copy];
+        [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew context:TZVideoItemStatusContext];
+    }
+    return self;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != TZVideoItemStatusContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    if ([change[NSKeyValueChangeNewKey] integerValue] == AVPlayerItemStatusFailed) {
+        AVPlayerItem *item = object;
+        void (^handler)(NSError *) = _handler;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            handler(item.error);
+        });
+    }
+}
+
+- (void)dealloc {
+    [_item removeObserver:self forKeyPath:@"status" context:TZVideoItemStatusContext];
+}
+@end
+
+typedef NS_ENUM(NSUInteger, TZVideoCoverFallback) {
+    TZVideoCoverFallbackNone,
+    TZVideoCoverFallbackWaitingForVideo,
+    TZVideoCoverFallbackGenerating,
+    TZVideoCoverFallbackFailed,
+};
 
 @interface TZVideoPlayerController () {
+    TZVideoItemFailureObserver *_failureObserver;
     AVPlayer *_player;
     AVPlayerLayer *_playerLayer;
     UIButton *_playButton;
     UIImage *_playButtonNormalImage;
     UIImage *_cover;
     UIImage *_thumbnail;
-    BOOL _receivedFinalCover;
+    TZVideoCoverFallback _fallback;
+    BOOL _playerFailed;
     NSError *_coverError;
     AVAssetImageGenerator *_coverGenerator;
     UILabel *_loadErrorLabel;
+    UIButton *_closeButton;
     NSString *_outputPath;
     NSString *_errorMsg;
     
     UIView *_toolBar;
     UIButton *_doneButton;
     UIButton *_editButton;
-    UIProgressView *_progress;
     
     UIStatusBarStyle _originStatusBarStyle;
 }
@@ -90,31 +135,52 @@
 }
 
 - (void)configurePlayerWithItem:(AVPlayerItem *)item error:(NSError *)error {
+    if (_player || _playerFailed) return;
     if (!item || item.status == AVPlayerItemStatusFailed) {
-        [self showLoadError:error ?: item.error];
+        [self playerDidFailWithError:error ?: item.error];
         return;
     }
     _player = [AVPlayer playerWithPlayerItem:item];
     _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
     _playerLayer.frame = self.view.bounds;
     [self.view.layer addSublayer:_playerLayer];
-    [self addProgressObserver];
+    __weak typeof(self) weakSelf = self;
+    _failureObserver = [[TZVideoItemFailureObserver alloc] initWithItem:item handler:^(NSError *failure) {
+        [weakSelf playerDidFailWithError:failure];
+    }];
     [self configPlayButton];
     [self configBottomToolBar];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pausePlayerAndShowNaviBar) name:AVPlayerItemDidPlayToEndTimeNotification object:item];
     [self generateCoverIfNeeded];
 }
 
+- (void)playerDidFailWithError:(NSError *)error {
+    _playerFailed = YES;
+    [_coverGenerator cancelAllCGImageGeneration];
+    [self pausePlayerAndShowNaviBar];
+    _playButton.enabled = NO;
+    [self updateVideoActions];
+    [self showLoadError:error];
+}
+
 - (void)receiveCover:(UIImage *)photo degraded:(BOOL)degraded error:(NSError *)error {
-    if (_receivedFinalCover) return;
+    if (_playerFailed) return;
     if (degraded) {
-        if (photo) _thumbnail = photo;
+        if (!photo || _cover) return;
+        if (_fallback == TZVideoCoverFallbackFailed) {
+            // 取帧失败后才收到缩略图，仍然可以恢复选择。
+            [self setVideoCover:photo];
+        } else {
+            _thumbnail = photo;
+        }
         return;
     }
-    _receivedFinalCover = YES;
+    // iCloud 数据请求与原始请求可能分别回调。迟到的高清封面仍优先于取帧结果。
     if (photo) {
+        [_coverGenerator cancelAllCGImageGeneration];
         [self setVideoCover:photo];
-    } else {
+    } else if (_fallback == TZVideoCoverFallbackNone && !_cover) {
+        _fallback = TZVideoCoverFallbackWaitingForVideo;
         _coverError = error;
         [self generateCoverIfNeeded];
     }
@@ -123,13 +189,15 @@
 // 封面和播放器并行加载。只有最终封面为空且已取得视频时，才从同一视频异步取帧。
 - (void)generateCoverIfNeeded {
     AVPlayerItem *item = _player.currentItem;
-    if (!_receivedFinalCover || _cover || !item || _coverGenerator) return;
+    if (_fallback != TZVideoCoverFallbackWaitingForVideo || !item) return;
 
+    _fallback = TZVideoCoverFallbackGenerating;
     __weak typeof(self) weakSelf = self;
     [self generateCoverForItem:item completion:^(UIImage *frame) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
         self->_coverGenerator = nil;
+        if (self->_cover || self->_playerFailed) return;
         [self setVideoCover:frame ?: self->_thumbnail];
     }];
 }
@@ -150,28 +218,24 @@
 }
 
 - (void)setVideoCover:(UIImage *)cover {
+    _fallback = cover ? TZVideoCoverFallbackNone : TZVideoCoverFallbackFailed;
     _thumbnail = nil;
     _cover = cover;
     [self updateVideoActions];
-    if (!cover) [self showLoadError:_coverError];
+    if (cover) {
+        [_loadErrorLabel removeFromSuperview];
+        _loadErrorLabel = nil;
+        [_closeButton removeFromSuperview];
+        _closeButton = nil;
+    } else {
+        [self showLoadError:_coverError];
+    }
 }
 
 - (void)updateVideoActions {
-    _doneButton.enabled = _cover != nil;
-    _editButton.enabled = _cover != nil;
-}
-
-/// Show progress，do it next time / 给播放器添加进度更新,下次加上
-- (void)addProgressObserver{
-    AVPlayerItem *playerItem = _player.currentItem;
-    UIProgressView *progress = _progress;
-    [_player addPeriodicTimeObserverForInterval:CMTimeMake(1.0, 1.0) queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
-        float current = CMTimeGetSeconds(time);
-        float total = CMTimeGetSeconds([playerItem duration]);
-        if (current) {
-            [progress setProgress:(current/total) animated:YES];
-        }
-    }];
+    BOOL enabled = _cover && !_playerFailed && _player.currentItem.status != AVPlayerItemStatusFailed;
+    _doneButton.enabled = enabled;
+    _editButton.enabled = enabled;
 }
 
 - (void)configPlayButton {
@@ -239,9 +303,8 @@
     CGFloat statusBarAndNaviBarHeight = statusBarHeight + self.navigationController.navigationBar.tz_height;
     _playerLayer.frame = self.view.bounds;
     if (_loadErrorLabel) {
-        CGFloat width = self.view.tz_width - 32;
-        CGSize size = [_loadErrorLabel sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-        _loadErrorLabel.frame = CGRectMake(16, statusBarAndNaviBarHeight + 10, width, size.height + 12);
+        TZLayoutVideoLoadError(_loadErrorLabel, statusBarAndNaviBarHeight + 10);
+        _closeButton.frame = CGRectMake(16, CGRectGetMaxY(_loadErrorLabel.frame), _loadErrorLabel.tz_width, 44);
     }
     CGFloat toolBarHeight = 44 + [TZCommonTools tz_safeAreaInsets].bottom;
     _toolBar.frame = CGRectMake(0, self.view.tz_height - toolBarHeight, self.view.tz_width, toolBarHeight);
@@ -374,17 +437,20 @@
 }
 
 - (void)showLoadError:(NSError *)error {
-    NSString *key = [TZCommonTools isICloudSyncError:error] ? @"iCloud sync failed" : @"Could not load video. Go back and try again.";
-    _loadErrorLabel = [[UILabel alloc] init];
-    _loadErrorLabel.text = [NSBundle tz_localizedStringForKey:key];
-    _loadErrorLabel.textColor = UIColor.whiteColor;
-    _loadErrorLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
-    _loadErrorLabel.font = [UIFont systemFontOfSize:14];
-    _loadErrorLabel.numberOfLines = 0;
-    _loadErrorLabel.textAlignment = NSTextAlignmentCenter;
-    _loadErrorLabel.userInteractionEnabled = NO;
+    [_loadErrorLabel removeFromSuperview];
+    _loadErrorLabel = TZVideoLoadErrorLabel(error);
     [self.view addSubview:_loadErrorLabel];
+    if (!self.navigationController && !_closeButton) {
+        _closeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_closeButton setTitle:[NSBundle tz_localizedStringForKey:@"Cancel"] forState:UIControlStateNormal];
+        [_closeButton addTarget:self action:@selector(closePreview) forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:_closeButton];
+    }
     [self.view setNeedsLayout];
+}
+
+- (void)closePreview {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)dealloc {

@@ -114,13 +114,32 @@
 }
 @end
 
+@interface TZTestPlayerItem : AVPlayerItem
+@property (nonatomic, assign) BOOL failed;
+@end
+
+@implementation TZTestPlayerItem
+- (AVPlayerItemStatus)status {
+    return self.failed ? AVPlayerItemStatusFailed : AVPlayerItemStatusUnknown;
+}
+- (void)simulateFailure {
+    [self willChangeValueForKey:@"status"];
+    self.failed = YES;
+    [self didChangeValueForKey:@"status"];
+}
+@end
+
 @interface TZTestVideoPlayer : TZVideoPlayerController
 @property (nonatomic, strong) TZTestVideoManager *imageManager;
 @property (nonatomic, copy) void (^sendFrame)(UIImage *);
 @property (nonatomic, assign) NSUInteger frameRequests;
+@property (nonatomic, assign) BOOL dismissed;
 @end
 
 @implementation TZTestVideoPlayer
+- (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    self.dismissed = YES;
+}
 - (void)generateCoverForItem:(AVPlayerItem *)item completion:(void (^)(UIImage *))completion {
     self.frameRequests++;
     self.sendFrame = completion;
@@ -130,6 +149,7 @@
 @interface TZVideoCoverTests : XCTestCase
 @property (nonatomic, strong) TZImagePickerController *picker;
 @property (nonatomic, strong) TZTestVideoPlayer *preview;
+@property (nonatomic, strong) TZTestPlayerItem *item;
 @property (nonatomic, strong) TZTestVideoManager *manager;
 @end
 
@@ -137,6 +157,7 @@
 - (void)setUp {
     [super setUp];
     self.manager = [TZTestVideoManager new];
+    self.item = [[TZTestPlayerItem alloc] initWithAsset:[AVMutableComposition composition]];
     self.preview = [TZTestVideoPlayer new];
     self.preview.imageManager = self.manager;
     self.preview.model = [TZAssetModel modelWithAsset:(id)[TZTestVideoAsset new] type:TZAssetModelMediaTypeVideo];
@@ -163,7 +184,7 @@
     UIImage *final = [UIImage new];
     self.manager.sendCover([UIImage new], @{}, YES);
     self.manager.sendCover(final, @{}, NO);
-    self.manager.sendPlayer([AVPlayerItem playerItemWithAsset:[AVMutableComposition composition]], @{});
+    self.manager.sendPlayer(self.item, @{});
     [self waitForVideoCallbacks];
     [self assertActionsEnabled:YES];
     XCTAssertEqual([self.preview valueForKey:@"cover"], final);
@@ -171,7 +192,7 @@
 }
 
 - (void)testPlayableVideoWaitsForFinalResultAndPrefersFrameOverThumbnail {
-    self.manager.sendPlayer([AVPlayerItem playerItemWithAsset:[AVMutableComposition composition]], @{});
+    self.manager.sendPlayer(self.item, @{});
     self.manager.sendCover([UIImage new], @{}, YES);
     [self waitForVideoCallbacks];
     [self assertActionsEnabled:NO];
@@ -193,7 +214,7 @@
     self.manager.sendCover(nil, @{}, NO);
     [self waitForVideoCallbacks];
     XCTAssertEqual(self.preview.frameRequests, 0u);
-    self.manager.sendPlayer([AVPlayerItem playerItemWithAsset:[AVMutableComposition composition]], @{});
+    self.manager.sendPlayer(self.item, @{});
     [self waitForVideoCallbacks];
     XCTAssertEqual(self.preview.frameRequests, 1u);
     if (self.preview.sendFrame) self.preview.sendFrame(nil);
@@ -202,7 +223,7 @@
 }
 
 - (void)testNoCoverSourceShowsErrorWithoutEnablingActions {
-    self.manager.sendPlayer([AVPlayerItem playerItemWithAsset:[AVMutableComposition composition]], @{});
+    self.manager.sendPlayer(self.item, @{});
     self.manager.sendCover(nil, @{}, NO);
     [self waitForVideoCallbacks];
     XCTAssertEqual(self.preview.frameRequests, 1u);
@@ -219,6 +240,73 @@
     XCTAssertNil([self.preview valueForKey:@"doneButton"]);
     XCTAssertNotNil([self.preview valueForKey:@"loadErrorLabel"]);
     XCTAssertEqual(self.preview.frameRequests, 0u);
+}
+
+- (void)testLateFinalCoverWinsOverInFlightFrame {
+    self.manager.sendPlayer(self.item, @{});
+    self.manager.sendCover(nil, @{}, NO);
+    UIImage *final = [UIImage new];
+    self.manager.sendCover(final, @{}, NO);
+    [self waitForVideoCallbacks];
+    XCTAssertEqual(self.preview.frameRequests, 1u);
+    if (self.preview.sendFrame) self.preview.sendFrame([UIImage new]);
+    XCTAssertEqual([self.preview valueForKey:@"cover"], final);
+    [self assertActionsEnabled:YES];
+}
+
+- (void)testLateFinalCoverRecoversAfterAllFallbacksFail {
+    self.manager.sendCover(nil, @{}, NO);
+    self.manager.sendPlayer(self.item, @{});
+    [self waitForVideoCallbacks];
+    if (self.preview.sendFrame) self.preview.sendFrame(nil);
+    XCTAssertNotNil([self.preview valueForKey:@"loadErrorLabel"]);
+    self.manager.sendCover(nil, @{}, NO);
+    self.manager.sendCover([UIImage new], @{}, NO);
+    [self waitForVideoCallbacks];
+    XCTAssertEqual(self.preview.frameRequests, 1u);
+    XCTAssertNil([self.preview valueForKey:@"loadErrorLabel"]);
+    [self assertActionsEnabled:YES];
+}
+
+- (void)testPlayerFailureDisablesActionsEvenIfCoverArrivesLater {
+    self.manager.sendPlayer(self.item, @{});
+    self.manager.sendCover([UIImage new], @{}, NO);
+    [self waitForVideoCallbacks];
+    [self assertActionsEnabled:YES];
+    [self.item simulateFailure];
+    self.manager.sendCover([UIImage new], @{}, NO);
+    [self waitForVideoCallbacks];
+    [self assertActionsEnabled:NO];
+    XCTAssertFalse([[self.preview valueForKey:@"playButton"] isEnabled]);
+    XCTAssertNotNil([self.preview valueForKey:@"loadErrorLabel"]);
+}
+
+- (void)testLateThumbnailCanRecoverAfterFrameFailure {
+    self.manager.sendPlayer(self.item, @{});
+    self.manager.sendCover(nil, @{}, NO);
+    [self waitForVideoCallbacks];
+    XCTAssertNotNil(self.preview.sendFrame);
+    if (self.preview.sendFrame) self.preview.sendFrame(nil);
+    [self assertActionsEnabled:NO];
+    UIImage *thumbnail = [UIImage new];
+    self.manager.sendCover(thumbnail, @{}, YES);
+    [self waitForVideoCallbacks];
+    [self assertActionsEnabled:YES];
+    XCTAssertEqual([self.preview valueForKey:@"cover"], thumbnail);
+    XCTAssertNil([self.preview valueForKey:@"loadErrorLabel"]);
+}
+
+- (void)testStandaloneFailureAllowsDismissalWithoutSelection {
+    TZTestVideoPlayer *standalone = [TZTestVideoPlayer new];
+    standalone.imageManager = [TZTestVideoManager new];
+    standalone.model = self.preview.model;
+    [standalone loadViewIfNeeded];
+    standalone.imageManager.sendPlayer(nil, @{});
+    [self waitForVideoCallbacks];
+    XCTAssertNil([standalone valueForKey:@"doneButton"]);
+    UIButton *close = [standalone valueForKey:@"closeButton"];
+    [close sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertTrue(standalone.dismissed);
 }
 @end
 
