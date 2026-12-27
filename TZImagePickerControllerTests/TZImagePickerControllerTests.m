@@ -446,6 +446,36 @@
     [super tearDown];
 }
 
+- (void)testCropRectUsesPickerBoundsBeforePresentation {
+    TZImagePickerController *picker = [[TZImagePickerController alloc] initWithRootViewController:[UIViewController new]];
+    CGRect portrait = CGRectMake(81, 317, 240, 240);
+    CGRect landscape = CGRectMake(317, 81, 240, 240);
+
+    picker.view.bounds = CGRectMake(0, 0, 874, 402);
+    picker.cropRect = landscape;
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectLandscape, landscape));
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectPortrait, portrait));
+
+    picker.view.bounds = CGRectMake(0, 0, 402, 874);
+    picker.cropRect = portrait;
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectPortrait, portrait));
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectLandscape, landscape));
+}
+
+- (void)testCropRectPreservesCustomFrameInCurrentLayout {
+    TZImagePickerController *picker = [[TZImagePickerController alloc] initWithRootViewController:[UIViewController new]];
+    picker.view.bounds = CGRectMake(0, 0, 700, 400);
+    picker.cropRect = CGRectMake(150, 40, 360, 220);
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectLandscape, CGRectMake(150, 40, 360, 220)));
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectPortrait, CGRectMake(40, 240, 220, 220)));
+
+    // A square container follows the same branch as a transition to a square size.
+    picker.view.bounds = CGRectMake(0, 0, 400, 400);
+    picker.cropRect = CGRectMake(30, 60, 240, 180);
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectPortrait, CGRectMake(30, 60, 240, 180)));
+    XCTAssertTrue(CGRectEqualToRect(picker.cropRectLandscape, CGRectMake(80, 30, 240, 240)));
+}
+
 - (void)testMissingSupportedLanguageFallsBackToEnglish {
     // Simulate a supported language stripped from the app without changing the shipped bundle.
     TZImagePickerConfig *config = [TZImagePickerConfig new];

@@ -16,6 +16,10 @@
 #import "TZImageManager.h"
 #import "TZVideoCropController.h"
 
+static BOOL TZIsLandscapeSize(CGSize size) {
+    return size.width > size.height;
+}
+
 @interface TZImagePickerController () {
     NSTimer *_timer;
     UILabel *_tipLabel;
@@ -533,14 +537,16 @@
 
 - (void)setCropRect:(CGRect)cropRect {
     _cropRect = cropRect;
-    if ([TZCommonTools tz_isLandscape]) {
+    // 裁剪框使用选择器自身的坐标系，和旋转、分屏调整大小时的判断保持一致。
+    CGSize size = self.view.bounds.size;
+    if (TZIsLandscapeSize(size)) {
         _cropRectLandscape = cropRect;
-        CGFloat widthHeight = cropRect.size.height;
-        _cropRectPortrait = CGRectMake(cropRect.origin.y, (self.view.tz_width - widthHeight) / 2, widthHeight, widthHeight);
+        CGFloat side = cropRect.size.height;
+        _cropRectPortrait = CGRectMake(cropRect.origin.y, (size.width - side) / 2, side, side);
     } else {
         _cropRectPortrait = cropRect;
-        CGFloat widthHeight = cropRect.size.width;
-        _cropRectLandscape = CGRectMake((self.view.tz_height - widthHeight) / 2, cropRect.origin.x, widthHeight, widthHeight);
+        CGFloat side = cropRect.size.width;
+        _cropRectLandscape = CGRectMake((size.height - side) / 2, cropRect.origin.x, side, side);
     }
 }
 
@@ -704,11 +710,7 @@
             if (self.needShowStatusBar) [UIApplication sharedApplication].statusBarHidden = NO;
         }
     });
-    if (size.width > size.height) {
-        _cropRect = _cropRectLandscape;
-    } else {
-        _cropRect = _cropRectPortrait;
-    }
+    _cropRect = TZIsLandscapeSize(size) ? _cropRectLandscape : _cropRectPortrait;
 }
 
 #pragma mark - Layout
@@ -954,6 +956,26 @@
 }
 @end
 
+static UIInterfaceOrientation TZActiveInterfaceOrientation(UIScreen *screen) API_AVAILABLE(ios(13.0)) {
+    UIWindowScene *activeScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        if (windowScene.screen != screen) continue;
+        // 无窗口参数的旧接口无法区分多个前台场景，避免依赖集合的遍历顺序。
+        if (activeScene) return UIInterfaceOrientationUnknown;
+        activeScene = windowScene;
+    }
+    if (!activeScene) return UIInterfaceOrientationUnknown;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if (@available(iOS 26.0, *)) {
+        return activeScene.effectiveGeometry.interfaceOrientation;
+    }
+#endif
+    return activeScene.interfaceOrientation;
+}
+
 @implementation TZCommonTools
 
 + (UIEdgeInsets)tz_safeAreaInsets {
@@ -986,11 +1008,12 @@
 }
 
 + (BOOL)tz_isLandscape {
-    if ([UIApplication sharedApplication].statusBarOrientation == UIDeviceOrientationLandscapeRight ||
-        [UIApplication sharedApplication].statusBarOrientation == UIDeviceOrientationLandscapeLeft) {
-        return true;
+    UIScreen *screen = UIScreen.mainScreen;
+    if (@available(iOS 13.0, *)) {
+        UIInterfaceOrientation orientation = TZActiveInterfaceOrientation(screen);
+        if (orientation != UIInterfaceOrientationUnknown) return UIInterfaceOrientationIsLandscape(orientation);
     }
-    return false;
+    return TZIsLandscapeSize(screen.bounds.size);
 }
 
 + (CGFloat)tz_statusBarHeight {
