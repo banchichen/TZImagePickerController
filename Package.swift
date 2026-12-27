@@ -17,6 +17,14 @@ let package = Package(
         .target(
             name: "TZImagePickerController",
             path: ".",
+            // SwiftPM also discovers localized resources outside the listed source directories.
+            // Keep the demo's storyboards and translations out of the library bundle.
+            exclude: [
+                "TZImagePickerController/Base.lproj",
+                "TZImagePickerController/ar-001.lproj",
+                "TZImagePickerController/tz-ru.lproj",
+                "TZImagePickerController/zh-Hans.lproj"
+            ],
             sources: [
                 "TZImagePickerController/TZImagePickerController",
                 "TZImagePickerController/Private",
