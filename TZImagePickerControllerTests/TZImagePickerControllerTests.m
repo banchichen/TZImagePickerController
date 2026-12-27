@@ -566,6 +566,62 @@
     [self assertCropOverlayInPicker:picker size:window.bounds.size equals:CGRectMake(317, 81, 240, 240)];
 }
 
+- (void)testCircleCropCentersInNarrowPadSheetAfterPresentation {
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 1032, 1376)];
+    TZImagePickerController *picker = [self cropPickerForLayoutTests];
+    picker.view.frame = CGRectMake(266, 251, 500, 874);
+    [window addSubview:picker.view];
+    picker.needCircleCrop = YES;
+    picker.circleCropRadius = 100;
+    [self assertCropOverlayInPicker:picker size:CGSizeMake(500, 874) equals:CGRectMake(150, 337, 200, 200)];
+
+    window.bounds = CGRectMake(0, 0, 1376, 1032);
+    [self assertCropOverlayInPicker:picker size:CGSizeMake(540, 620) equals:CGRectMake(170, 210, 200, 200)];
+
+    picker.cropRectLandscape = CGRectMake(40, 306, 200, 200);
+    [self assertCropOverlayInPicker:picker size:CGSizeMake(540, 620) equals:CGRectMake(40, 100, 200, 200)];
+}
+
+- (void)testDefaultCropUsesVisibleSheetSizeUntilCallerSetsCustomRect {
+    TZImagePickerController *picker = [[TZImagePickerController alloc] initWithSelectedAssets:[NSMutableArray array]
+                                                                             selectedPhotos:[NSMutableArray array]
+                                                                                      index:0];
+    picker.maxImagesCount = 1;
+    picker.allowPickingImage = YES;
+    picker.allowCrop = YES;
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 1032, 1376)];
+    [window addSubview:picker.view];
+    [self assertCropOverlayInPicker:picker size:CGSizeMake(540, 620) equals:CGRectMake(90, 130, 360, 360)];
+    picker.cropRect = CGRectMake(30, 438, 300, 200);
+    [self assertCropOverlayInPicker:picker size:CGSizeMake(540, 620) equals:CGRectMake(30, 60, 300, 200)];
+}
+
+- (void)testPadPortraitCropKeepsItsReferenceWhenItAlsoFitsLandscape {
+    TZImagePickerController *picker = [self cropPickerForLayoutTests];
+    picker.view.bounds = CGRectMake(0, 0, 1032, 1376);
+    CGRect portrait = CGRectMake(396, 568, 240, 240);
+    picker.cropRect = portrait;
+
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 1376, 1032)];
+    [window addSubview:picker.view];
+    [self assertCropOverlayInPicker:picker size:window.bounds.size equals:CGRectMake(568, 396, 240, 240)];
+    window.bounds = CGRectMake(0, 0, 1032, 1376);
+    [self assertCropOverlayInPicker:picker size:window.bounds.size equals:portrait];
+}
+
+- (void)testPreloadedPadPickerRecognizesCropCenteredInPresentingWindow {
+    TZImagePickerController *picker = [self cropPickerForLayoutTests];
+    picker.view.bounds = CGRectMake(0, 0, 1032, 1376);
+    CGRect landscape = CGRectMake(568, 396, 240, 240);
+    picker.cropRect = landscape;
+
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 1376, 1032)];
+    [window addSubview:picker.view];
+    [self assertCropOverlayInPicker:picker size:window.bounds.size equals:landscape];
+    window.bounds = CGRectMake(0, 0, 1032, 1376);
+    [self assertCropOverlayInPicker:picker size:window.bounds.size equals:CGRectMake(396, 568, 240, 240)];
+}
+
 - (void)testMissingSupportedLanguageFallsBackToEnglish {
     // Simulate a supported language stripped from the app without changing the shipped bundle.
     TZImagePickerConfig *config = [TZImagePickerConfig new];

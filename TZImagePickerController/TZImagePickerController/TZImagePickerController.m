@@ -20,6 +20,32 @@ static BOOL TZIsLandscapeSize(CGSize size) {
     return size.width > size.height;
 }
 
+typedef NS_ENUM(NSUInteger, TZCropRectSource) {
+    TZCropRectSourceCustom,
+    TZCropRectSourceAwaitingWindow,
+    TZCropRectSourceDefault,
+    TZCropRectSourceCircle,
+};
+
+static CGRect TZCenteredCropRect(CGSize size, CGFloat side) {
+    return CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side);
+}
+
+static CGRect TZDefaultCropRect(CGSize size) {
+    return TZCenteredCropRect(size, MIN(size.width, size.height) * 2 / 3);
+}
+
+static CGSize TZCropReferenceSize(CGRect rect, CGSize original, CGSize presented) {
+    if (!CGRectContainsRect((CGRect){CGPointZero, presented}, rect)) return original;
+    if (!CGRectContainsRect((CGRect){CGPointZero, original}, rect)) return presented;
+
+    // 两个方向都能容纳时保留原参考尺寸，除非调用方按新窗口居中配置了裁剪框。
+    // 允许调用方将原点取整产生的半点偏差。
+    BOOL centered = fabs(CGRectGetMidX(rect) - presented.width / 2) <= 0.5 &&
+                    fabs(CGRectGetMidY(rect) - presented.height / 2) <= 0.5;
+    return centered ? presented : original;
+}
+
 @interface TZImagePickerController () {
     NSTimer *_timer;
     UILabel *_tipLabel;
@@ -28,7 +54,7 @@ static BOOL TZIsLandscapeSize(CGSize size) {
     BOOL _didPushPhotoPickerVc;
     CGRect _cropRect;
     CGSize _cropRectReferenceSize;
-    BOOL _cropRectNeedsWindow;
+    TZCropRectSource _cropRectSource;
     
     UIButton *_progressHUD;
     UIView *_HUDContainer;
@@ -318,7 +344,8 @@ static BOOL TZIsLandscapeSize(CGSize size) {
     self.iconThemeColor = [UIColor colorWithRed:31 / 255.0 green:185 / 255.0 blue:34 / 255.0 alpha:1.0];
     [self configDefaultBtnTitle];
     
-    [self tz_setCenteredCropWithSide:MIN(self.view.bounds.size.width, self.view.bounds.size.height) * 2 / 3];
+    self.cropRect = TZDefaultCropRect(self.view.bounds.size);
+    _cropRectSource = TZCropRectSourceDefault;
 }
 
 - (void)configDefaultImageName {
@@ -533,21 +560,15 @@ static BOOL TZIsLandscapeSize(CGSize size) {
 
 - (void)setCircleCropRadius:(NSInteger)circleCropRadius {
     _circleCropRadius = circleCropRadius;
-    [self tz_setCenteredCropWithSide:circleCropRadius * 2];
-}
-
-- (void)tz_setCenteredCropWithSide:(CGFloat)side {
-    CGSize size = (self.view.window ?: self.view).bounds.size;
-    self.cropRect = CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side);
-    // 内部生成的框已知所用的尺寸，即使展示前旋转也无需重新解释。
-    _cropRectNeedsWindow = NO;
+    self.cropRect = TZCenteredCropRect(self.view.bounds.size, circleCropRadius * 2);
+    _cropRectSource = TZCropRectSourceCircle;
 }
 
 - (void)setCropRect:(CGRect)cropRect {
     _cropRect = cropRect;
     UIWindow *window = self.view.window;
     _cropRectReferenceSize = (window ?: self.view).bounds.size;
-    _cropRectNeedsWindow = !window;
+    _cropRectSource = window ? TZCropRectSourceCustom : TZCropRectSourceAwaitingWindow;
     // 未显式指定的方向按需推导，首次布局时保留调用方随后设置的自定义框。
     _cropRectPortrait = CGRectNull;
     _cropRectLandscape = CGRectNull;
@@ -570,10 +591,15 @@ static BOOL TZIsLandscapeSize(CGSize size) {
 - (CGRect)cropRect {
     UIWindow *window = self.view.window;
     if (!window) return _cropRect;
-    // Sheet 展开或收起只改变可见高度，方向由承载它的窗口决定。
-    CGSize size = window.bounds.size;
-    CGRect rect = TZIsLandscapeSize(size) ? self.cropRectLandscape : self.cropRectPortrait;
-    rect.origin.y -= (size.height - self.view.bounds.size.height) / 2;
+    CGSize size = self.view.bounds.size;
+    BOOL landscape = TZIsLandscapeSize(window.bounds.size);
+    // Sheet 的宽高都可能小于窗口。内部生成的框直接在可见区域居中，显式指定的框优先。
+    if (CGRectIsNull(landscape ? _cropRectLandscape : _cropRectPortrait)) {
+        if (_cropRectSource == TZCropRectSourceCircle) return TZCenteredCropRect(size, _cropRect.size.width);
+        if (_cropRectSource == TZCropRectSourceDefault) return TZDefaultCropRect(size);
+    }
+    CGRect rect = landscape ? self.cropRectLandscape : self.cropRectPortrait;
+    rect.origin.y -= (window.bounds.size.height - size.height) / 2;
     return rect;
 }
 
@@ -731,13 +757,9 @@ static BOOL TZIsLandscapeSize(CGSize size) {
 
 - (void)viewWillLayoutSubviews {
     UIWindow *window = self.view.window;
-    if (_cropRectNeedsWindow && window) {
-        // 预加载的 view 可能仍是旧尺寸，优先按首次展示的窗口解释自定义框。
-        // 若框只适合旋转前的尺寸，保留原参考方向，由 getter 推导另一方向。
-        if (CGRectContainsRect(window.bounds, _cropRect)) {
-            _cropRectReferenceSize = window.bounds.size;
-        }
-        _cropRectNeedsWindow = NO;
+    if (_cropRectSource == TZCropRectSourceAwaitingWindow && window) {
+        _cropRectReferenceSize = TZCropReferenceSize(_cropRect, _cropRectReferenceSize, window.bounds.size);
+        _cropRectSource = TZCropRectSourceCustom;
     }
     [super viewWillLayoutSubviews];
 }
