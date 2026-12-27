@@ -7,6 +7,7 @@
 //
 
 #import <XCTest/XCTest.h>
+#import "../TZImagePickerController/TZImagePickerController/TZAssetCell.h"
 #import "../TZImagePickerController/Private/TZPhotoPreview+Private.h"
 #import "../TZImagePickerController/TZImagePickerController/TZImagePickerController.h"
 #import "../TZImagePickerController/TZImagePickerController/TZPhotoPickerController.h"
@@ -188,6 +189,15 @@
 @end
 
 @implementation TZGridChanges
+@end
+
+// Use the real badge notification handler without making a PhotoKit request.
+@interface TZBadgeTestCell : TZAssetCell
+@property (nonatomic, strong) TZAssetModel *representedModel;
+@end
+
+@implementation TZBadgeTestCell
+- (TZAssetModel *)model { return self.representedModel; }
 @end
 
 @interface TZChangeTestGrid : TZScrollTestCollectionView
@@ -441,6 +451,35 @@
     XCTAssertEqual(picker.selectedModels.firstObject.asset, (id)edited);
     XCTAssertEqual(grid.fullReloads, 1u);
     XCTAssertEqual(grid.hides, 0u);
+}
+
+- (void)testLimitedEditRefreshesUnchangedBadgeAfterReorderingPreselection {
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithController:controller ascending:YES];
+    TZChangeTestGrid *grid = (id)controller.collectionView;
+    BOOL previous = [TZImagePickerConfig sharedInstance].showSelectedIndex;
+    [self addTeardownBlock:^{ [TZImagePickerConfig sharedInstance].showSelectedIndex = previous; }];
+    picker.showSelectedIndex = YES;
+    NSArray<TZAssetModel *> *models = [controller valueForKey:@"models"];
+    models.firstObject.isSelected = YES;
+    models.lastObject.isSelected = YES;
+    picker.selectedAssets = [@[models.firstObject.asset, models.lastObject.asset] mutableCopy];
+    TZBadgeTestCell *cell = [[TZBadgeTestCell alloc] initWithFrame:CGRectMake(0, 0, 80, 80)];
+    cell.representedModel = models.lastObject;
+    cell.selectPhotoButton.selected = YES;
+    cell.index = 2;
+    [controller.view addSubview:cell];
+
+    picker.selectedAssets = [@[models.lastObject.asset, models.firstObject.asset] mutableCopy];
+    TZGridChanges *edit = [TZGridChanges new];
+    edit.fetchResultAfterChanges = (id)controller.model.result;
+    edit.changedObjects = @[models.firstObject.asset];
+    [controller applyIncrementalChanges:(id)edit limited:YES];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+
+    XCTAssertEqual(cell.index, 1);
+    XCTAssertEqual(grid.fullReloads, 0u);
+    XCTAssertEqualObjects(grid.updatedPaths, @[[NSIndexPath indexPathForItem:0 inSection:0]]);
 }
 
 - (void)testLimitedEditKeepsPreviewSnapshotUntilGridReturns {

@@ -235,6 +235,10 @@ static CGFloat itemMargin = 5;
         if (fresh) [self updateModel:selected fromModel:fresh];
     }
 
+    // 同一组预选项也可能被重新排序。复用勾选通知更新其他 Cell 的序号，避免重取缩略图。
+    if (!selectionChanged && (picker.showSelectedIndex || picker.showPhotoCannotSelectLayer)) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"TZ_PHOTO_PICKER_RELOAD_NOTIFICATION" object:picker];
+    }
     if (selectionChanged) {
         // 调用方可能在网格打开时替换了预选项，其他 Cell 的序号和不可选遮罩也会变化。
         for (TZAssetModel *model in _models) {
