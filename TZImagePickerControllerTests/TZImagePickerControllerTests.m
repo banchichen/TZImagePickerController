@@ -7,6 +7,7 @@
 //
 
 #import <XCTest/XCTest.h>
+#import "../TZImagePickerController/Private/TZAssetCell+Private.h"
 #import "../TZImagePickerController/Private/TZPhotoPreview+Private.h"
 #import "../TZImagePickerController/TZImagePickerController/TZImagePickerController.h"
 #import "../TZImagePickerController/TZImagePickerController/TZPhotoPickerController.h"
@@ -72,6 +73,24 @@
 }
 - (PHImageManager *)photoKitManager {
     return (id)self.stub;
+}
+@end
+
+// Keep each cell's thumbnail request under test control without replacing the shared manager.
+@interface TZThumbnailTestCell : TZAssetCell
+@property (nonatomic, strong) TZTestPhotoKit *pending;
+@end
+
+@implementation TZThumbnailTestCell
+- (TZImageManager *)imageManager {
+    TZPhotoRequestTestManager *manager = [TZPhotoRequestTestManager new];
+    self.pending = [TZTestPhotoKit new];
+    manager.stub = self.pending;
+    return manager;
+}
+- (void)finishThumbnail:(UIImage *)image {
+    self.pending.sendResult(image, @{});
+    self.pending = nil;
 }
 @end
 
@@ -539,6 +558,179 @@
         });
     });
     [self waitForExpectationsWithTimeout:2 handler:nil];
+}
+
+- (UIImage *)thumbnailWithColor:(UIColor *)color {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(8, 8)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [color setFill];
+        [context fillRect:CGRectMake(0, 0, 8, 8)];
+    }];
+}
+
+- (TZPhotoRequestTestPicker *)limitedPickerWithThumbnailGrid {
+    BOOL ascending = [TZImageManager manager].sortAscendingByModificationDate;
+    [self addTeardownBlock:^{ [TZImageManager manager].sortAscendingByModificationDate = ascending; }];
+    TZPhotoPickerController *controller = [TZPhotoPickerController new];
+    TZPhotoRequestTestPicker *picker = [[TZPhotoRequestTestPicker alloc] initWithRootViewController:controller];
+    picker.sortAscendingByModificationDate = YES;
+    controller.columnNumber = 4;
+    [controller loadViewIfNeeded];
+    [controller setValue:@YES forKey:@"authorizationLimited"];
+    [controller setValue:@NO forKey:@"shouldScrollToBottom"];
+    TZAlbumModel *album = [TZAlbumModel new];
+    album.isCameraRoll = YES;
+    controller.model = album;
+
+    UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
+    layout.itemSize = CGSizeMake(60, 60);
+    TZCollectionView *grid = [[TZCollectionView alloc] initWithFrame:CGRectMake(0, 0, 300, 100) collectionViewLayout:layout];
+    controller.collectionView = grid;
+    [grid registerClass:TZThumbnailTestCell.class forCellWithReuseIdentifier:@"TZAssetCell"];
+    [grid registerClass:TZAssetAddMoreCell.class forCellWithReuseIdentifier:@"TZAssetAddMoreCell"];
+    grid.dataSource = (id)controller;
+    [UIApplication.sharedApplication.delegate.window addSubview:grid];
+    [self addTeardownBlock:^{ [grid removeFromSuperview]; }];
+
+    return picker;
+}
+
+- (void)testLimitedReloadPreservesLayoutHeightAndScrollRange {
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithThumbnailGrid];
+    TZPhotoPickerController *controller = (id)picker.topViewController;
+    TZCollectionView *grid = controller.collectionView;
+    grid.prefetchingEnabled = NO;
+    dispatch_block_t finishVisibleRequests = ^{
+        for (TZThumbnailTestCell *cell in grid.visibleCells) {
+            if ([cell isKindOfClass:TZThumbnailTestCell.class] && cell.pending) [cell finishThumbnail:nil];
+        }
+    };
+    NSMutableArray *models = [NSMutableArray array];
+    for (NSInteger i = 0; i < 80; i++) {
+        [models addObject:[TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto]];
+    }
+    [controller setValue:models forKey:@"models"];
+    [grid reloadData];
+    [grid layoutIfNeeded];
+    CGFloat height = grid.collectionViewLayout.collectionViewContentSize.height;
+    XCTAssertGreaterThan(height, grid.bounds.size.height);
+    finishVisibleRequests();
+
+    XCTestExpectation *reloaded = [self expectationWithDescription:@"Scroll range after limited reload"];
+    [controller applyModels:models forAlbum:controller.model generation:0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XCTAssertEqual(picker.topViewController, controller);
+        // A second layout pass could hide an incorrect manual contentSize override.
+        XCTAssertEqualWithAccuracy(grid.contentSize.height, height, 0.5);
+        finishVisibleRequests();
+        grid.contentOffset = CGPointMake(0, grid.contentSize.height - grid.bounds.size.height);
+        [grid layoutIfNeeded];
+        NSIndexPath *lastPhoto = [NSIndexPath indexPathForItem:models.count - 1 inSection:0];
+        XCTAssertTrue([grid.indexPathsForVisibleItems containsObject:lastPhoto]);
+        finishVisibleRequests();
+        [reloaded fulfill];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testLimitedReloadMatchesVisibleThumbnailsByAssetID {
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithThumbnailGrid];
+    TZPhotoPickerController *controller = (id)picker.topViewController;
+    TZCollectionView *grid = controller.collectionView;
+    TZAssetModel *(^photo)(NSString *) = ^TZAssetModel *(NSString *identifier) {
+        TZTestPhotoAsset *asset = [TZTestPhotoAsset new];
+        asset.localIdentifier = identifier;
+        return [TZAssetModel modelWithAsset:(id)asset type:TZAssetModelMediaTypePhoto];
+    };
+    TZThumbnailTestCell *(^cell)(NSInteger) = ^TZThumbnailTestCell *(NSInteger item) {
+        return (id)[grid cellForItemAtIndexPath:[NSIndexPath indexPathForItem:item inSection:0]];
+    };
+    [controller setValue:[@[photo(@"A"), photo(@"B"), photo(@"C")] mutableCopy] forKey:@"models"];
+    [grid reloadData];
+    [grid layoutIfNeeded];
+    UIImage *a = [self thumbnailWithColor:UIColor.redColor];
+    UIImage *b = [self thumbnailWithColor:UIColor.greenColor];
+    [cell(0) finishThumbnail:a];
+    [cell(1) finishThumbnail:b];
+    [cell(2) finishThumbnail:[self thumbnailWithColor:UIColor.blueColor]];
+
+    XCTestExpectation *reloaded = [self expectationWithDescription:@"Visible thumbnails rebound"];
+    [controller applyModels:@[photo(@"B"), photo(@"A"), photo(@"D")] forAlbum:controller.model generation:0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [grid layoutIfNeeded];
+        XCTAssertEqual(picker.topViewController, controller);
+        XCTAssertEqual(cell(0).imageView.image, b);
+        XCTAssertEqual(cell(1).imageView.image, a);
+        XCTAssertNil(cell(2).imageView.image);
+        UIImage *edited = [self thumbnailWithColor:UIColor.orangeColor];
+        [cell(0) finishThumbnail:edited];
+        [cell(1) finishThumbnail:nil];
+        [cell(2) finishThumbnail:nil];
+        XCTAssertEqual(cell(0).imageView.image, edited);
+        XCTAssertNil(cell(1).imageView.image);
+        [reloaded fulfill];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testLimitedReloadKeepsCustomImageOnFinalFailure {
+    TZThumbnailTestCell *cell = [[TZThumbnailTestCell alloc] initWithFrame:CGRectMake(0, 0, 60, 60)];
+    UIImage *placeholder = [self thumbnailWithColor:UIColor.redColor];
+    UIImage *custom = [self thumbnailWithColor:UIColor.blueColor];
+    cell.reloadPlaceholder = placeholder;
+    cell.assetCellDidSetModelBlock = ^(TZAssetCell *cell, UIImageView *imageView, UIImageView *selectImageView,
+                                      UILabel *indexLabel, UIView *bottomView, UILabel *timeLength, UIImageView *videoImgView) {
+        XCTAssertEqual(imageView.image, placeholder);
+        imageView.image = custom;
+    };
+    cell.model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    XCTAssertEqual(cell.imageView.image, custom);
+    [cell finishThumbnail:nil];
+    XCTAssertEqual(cell.imageView.image, custom);
+}
+
+- (void)testLimitedReloadKeepsSameCachedCustomImageAcrossFailures {
+    TZPhotoRequestTestPicker *picker = [self limitedPickerWithThumbnailGrid];
+    TZPhotoPickerController *controller = (id)picker.topViewController;
+    TZCollectionView *grid = controller.collectionView;
+    TZAssetModel *model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    [controller setValue:[NSMutableArray arrayWithObject:model] forKey:@"models"];
+
+    // The host uses the same cached UIImage instance every time the cell is configured.
+    UIImage *custom = [self thumbnailWithColor:UIColor.blueColor];
+    picker.assetCellDidSetModelBlock = ^(TZAssetCell *cell, UIImageView *imageView, UIImageView *selectImageView,
+                                        UILabel *indexLabel, UIView *bottomView, UILabel *timeLength, UIImageView *videoImgView) {
+        imageView.image = custom;
+    };
+    NSIndexPath *path = [NSIndexPath indexPathForItem:0 inSection:0];
+    [grid reloadData];
+    [grid layoutIfNeeded];
+    TZThumbnailTestCell *first = (id)[grid cellForItemAtIndexPath:path];
+    [first finishThumbnail:nil];
+    XCTAssertEqual(first.imageView.image, custom);
+
+    XCTestExpectation *reloaded = [self expectationWithDescription:@"Cached fallback survives a second failure"];
+    [controller applyModels:@[model] forAlbum:controller.model generation:0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XCTAssertEqual(picker.topViewController, controller);
+        [grid layoutIfNeeded];
+        TZThumbnailTestCell *current = (id)[grid cellForItemAtIndexPath:path];
+        XCTAssertEqual(current.imageView.image, custom);
+        [current finishThumbnail:nil];
+        XCTAssertEqual(current.imageView.image, custom);
+        [reloaded fulfill];
+    });
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testLimitedReloadKeepsDegradedThumbnailOnFinalFailure {
+    TZThumbnailTestCell *cell = [[TZThumbnailTestCell alloc] initWithFrame:CGRectMake(0, 0, 60, 60)];
+    cell.reloadPlaceholder = [self thumbnailWithColor:UIColor.purpleColor];
+    cell.model = [TZAssetModel modelWithAsset:(id)[TZTestPhotoAsset new] type:TZAssetModelMediaTypePhoto];
+    UIImage *degraded = [self thumbnailWithColor:UIColor.yellowColor];
+    cell.pending.sendResult(degraded, @{PHImageResultIsDegradedKey: @YES});
+    [cell finishThumbnail:nil];
+    XCTAssertEqual(cell.imageView.image, degraded);
 }
 
 - (void)testDelayedScrollUsesDisplayedItemCount {

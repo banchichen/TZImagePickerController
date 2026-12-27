@@ -10,7 +10,7 @@
 #import "TZImagePickerController.h"
 #import "../Private/TZPhotoPreview+Private.h"
 #import "../Private/TZPhotoSyncAlert.h"
-#import "TZAssetCell.h"
+#import "../Private/TZAssetCell+Private.h"
 #import "TZAssetModel.h"
 #import "UIView+TZLayout.h"
 #import "../Private/TZImageManager+Private.h"
@@ -24,6 +24,7 @@
 @interface TZPhotoPickerController ()<UICollectionViewDataSource,UICollectionViewDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate, PHPhotoLibraryChangeObserver> {
     NSMutableArray *_models;
     NSUInteger _assetFetchGeneration;
+    NSDictionary<NSString *, UIImage *> *_reloadThumbnails;
     
     UIView *_bottomToolBar;
     UIButton *_previewButton;
@@ -200,6 +201,19 @@ static CGFloat itemMargin = 5;
         [_collectionView registerClass:[TZAssetCell class] forCellWithReuseIdentifier:@"TZAssetCell"];
         [_collectionView registerClass:[TZAssetCameraCell class] forCellWithReuseIdentifier:@"TZAssetCameraCell"];
         [_collectionView registerClass:[TZAssetAddMoreCell class] forCellWithReuseIdentifier:@"TZAssetAddMoreCell"];
+    } else if (_authorizationLimited && !_shouldScrollToBottom && _collectionView.window && !_collectionView.hidden) {
+        // 仅在本次重载期间按资源 ID 复用屏幕上的缩略图，仍由 PhotoKit 请求最新图片。
+        NSMutableDictionary<NSString *, UIImage *> *images = [NSMutableDictionary dictionary];
+        for (TZAssetCell *cell in _collectionView.visibleCells) {
+            if (![cell isKindOfClass:TZAssetCell.class]) continue;
+            // 业务方可能反复设置同一张自定义图，不能把它当成下次请求失败时要清除的占位图。
+            UIImage *thumbnail = cell.libraryThumbnail;
+            if (cell.representedAssetIdentifier && thumbnail && cell.imageView.image == thumbnail) {
+                images[cell.representedAssetIdentifier] = thumbnail;
+            }
+        }
+        _reloadThumbnails = images;
+        [_collectionView reloadData];
     } else {
         [_collectionView reloadData];
     }
@@ -212,6 +226,11 @@ static CGFloat itemMargin = 5;
     }
     
     _collectionView.contentSize = CGSizeMake(self.view.tz_width, (([self getAllCellCount] + self.columnNumber - 1) / self.columnNumber) * self.view.tz_width);
+    if (_reloadThumbnails) {
+        // 在写入预估高度后再布局，让实际内容高度决定滚动范围。
+        [_collectionView layoutIfNeeded];
+        _reloadThumbnails = nil;
+    }
     if (_models.count == 0) {
         [_collectionView addSubview:self.noDataLabel];
     } else if (_noDataLabel) {
@@ -652,6 +671,7 @@ static CGFloat itemMargin = 5;
         model = _models[indexPath.item - diff];;
     }
     cell.allowPickingGif = tzImagePickerVc.allowPickingGif;
+    if (_reloadThumbnails) cell.reloadPlaceholder = _reloadThumbnails[model.asset.localIdentifier];
     cell.model = model;
     if (model.isSelected && tzImagePickerVc.showSelectedIndex) {
         cell.index = [tzImagePickerVc.selectedAssetIds indexOfObject:model.asset.localIdentifier] + 1;
