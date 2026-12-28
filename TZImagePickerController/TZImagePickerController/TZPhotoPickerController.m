@@ -1196,51 +1196,58 @@ static CGFloat itemMargin = 5;
 
 // 更新特定的asset models
 - (void)updateAssetModels:(NSArray<PHAsset *> *)changedAssets {
-    
-    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;  
+    TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+    TZAlbumModel *album = self->_model;
+    PHFetchResult *result = album.result;
+    NSArray *cachedModels = album.models;
+    BOOL showTakePhotoBtn = _showTakePhotoBtn;
+    CGFloat systemVersion = [[[UIDevice currentDevice] systemVersion] floatValue];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-                
-        CGFloat systemVersion = [[[UIDevice currentDevice] systemVersion] floatValue];
-        if (!tzImagePickerVc.sortAscendingByModificationDate && self->_model.isCameraRoll) {
-            [[TZImageManager manager] getCameraRollAlbumWithFetchAssets:YES completion:^(TZAlbumModel *model) {
-                self->_model = model;
-                self->_models = [NSMutableArray arrayWithArray:self->_model.models];
-            }];
-        } else if (self->_showTakePhotoBtn || !self.model.models || systemVersion >= 14.0) {
-            [[TZImageManager manager] getAssetsFromFetchResult:self->_model.result completion:^(NSArray<TZAssetModel *> *models) {
-                self->_models = [NSMutableArray arrayWithArray:models];
+        if (!tzImagePickerVc.sortAscendingByModificationDate && album.isCameraRoll) {
+            TZAlbumModel *cameraRollAlbum = [[TZImageManager manager] tz_cameraRollAlbumWithFetchAssets:YES];
+            [self applyChangedAssets:changedAssets album:cameraRollAlbum ?: album models:cameraRollAlbum.models ?: cachedModels];
+        } else if (showTakePhotoBtn || !cachedModels || systemVersion >= 14.0) {
+            [[TZImageManager manager] getAssetsFromFetchResult:result completion:^(NSArray<TZAssetModel *> *models) {
+                [self applyChangedAssets:changedAssets album:album models:models];
             }];
         } else {
-            self->_models = [NSMutableArray arrayWithArray:self->_model.models];
+            [self applyChangedAssets:changedAssets album:album models:cachedModels];
         }
+    });
+}
+
+// 在主线程替换数据源并重载被修改的cell
+- (void)applyChangedAssets:(NSArray<PHAsset *> *)changedAssets album:(TZAlbumModel *)album models:(NSArray<TZAssetModel *> *)models {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        TZImagePickerController *tzImagePickerVc = (TZImagePickerController *)self.navigationController;
+        // 数据源和选中状态必须在同一次主线程任务中更新
+        self->_model = album;
+        self->_models = [NSMutableArray arrayWithArray:models ?: @[]];
+        [self checkSelectedModels];
         
         // 通过对比 localIdentifier 来找到索引
-        NSMutableArray<NSNumber *> *updatedIndexes = [NSMutableArray array];
+        NSMutableArray<NSIndexPath *> *indexPaths = [NSMutableArray array];
         for (PHAsset *asset in changedAssets) {
-            for (int i = 0; i < self.model.count; i++) {
+            for (NSInteger i = 0; i < (NSInteger)self->_models.count; i++) {
                 TZAssetModel *currentModel = self->_models[i];
                 if ([currentModel.asset.localIdentifier isEqualToString:asset.localIdentifier]) {
-                    [updatedIndexes addObject:@(i)];
+                    // 倒序时拍照、受限提示cell排在资产前面，模型索引需要补上偏移
+                    NSInteger cellIndex = i;
+                    if (!tzImagePickerVc.sortAscendingByModificationDate) {
+                        cellIndex += [self getAllCellCount] - self->_models.count;
+                    }
+                    [indexPaths addObject:[NSIndexPath indexPathForItem:cellIndex inSection:0]];
                     break;
                 }
             }
         }
         
-        if (updatedIndexes.count > 0) {
-            NSMutableArray<NSIndexPath *> *indexPaths = [NSMutableArray array];
-            for (NSNumber *indexNum in updatedIndexes) {
-                NSIndexPath *indexPath = [NSIndexPath indexPathForItem:[indexNum intValue] inSection:0];
-                [indexPaths addObject:indexPath];
-            }
-
-            // 重载指定的items
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self.collectionView reloadItemsAtIndexPaths:indexPaths];
-            });
-        } else {
-            NSLog(@"updateAssetModels no changes, models.count:%ld", (long)self.model.count);
+        // 重载指定的items；数量对不上时整体刷新，避免越界
+        if ([self->_collectionView numberOfItemsInSection:0] != [self getAllCellCount]) {
+            [self->_collectionView reloadData];
+        } else if (indexPaths.count > 0) {
+            [self->_collectionView reloadItemsAtIndexPaths:indexPaths];
         }
-        
     });
 }
 
