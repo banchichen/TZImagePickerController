@@ -4,7 +4,7 @@
 //
 //  Created by 谭真 on 15/12/24.
 //  Copyright © 2015年 谭真. All rights reserved.
-//  version 3.8.9 - 2025.5.27
+//  version 3.8.12 - 2026.2.6
 //  更多信息，请前往项目的github地址：https://github.com/banchichen/TZImagePickerController
 
 #import "TZImagePickerController.h"
@@ -791,7 +791,9 @@
     }
     
     if (self.isFirstAppear && !imagePickerVc.navLeftBarButtonSettingBlock) {
-        self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:[NSBundle tz_localizedStringForKey:@"Back"] style:UIBarButtonItemStylePlain target:nil action:nil];
+        UIBarButtonItem *backItem = [[UIBarButtonItem alloc] initWithTitle:[NSBundle tz_localizedStringForKey:@"Back"] style:UIBarButtonItemStylePlain target:nil action:nil];
+        [TZCommonTools configBarButtonItem:backItem tzImagePickerVc:imagePickerVc];
+        self.navigationItem.backBarButtonItem = backItem;
     }
     
     [self configTableView];
@@ -897,7 +899,7 @@
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    TZAlbumCell *cell = [tableView dequeueReusableCellWithIdentifier:@"TZAlbumCell"];
+    TZAlbumCell *cell = [tableView dequeueReusableCellWithIdentifier:@"TZAlbumCell" forIndexPath:indexPath];
     if (@available(iOS 13.0, *)) {
         cell.backgroundColor = UIColor.tertiarySystemBackgroundColor;
     }
@@ -1040,6 +1042,12 @@
 }
 
 + (void)configBarButtonItem:(UIBarButtonItem *)item tzImagePickerVc:(TZImagePickerController *)tzImagePickerVc {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if (@available(iOS 26.0, *)) {
+        // Keep the existing navigation bar appearance instead of mixing it with Liquid Glass.
+        item.hidesSharedBackground = YES;
+    }
+#endif
     item.tintColor = tzImagePickerVc.barItemTextColor;
     NSMutableDictionary *textAttrs = [NSMutableDictionary dictionary];
     textAttrs[NSForegroundColorAttributeName] = tzImagePickerVc.barItemTextColor;
@@ -1110,7 +1118,16 @@
             break;
         }
     }
-    _languageBundle = [NSBundle bundleWithPath:[[NSBundle tz_imagePickerBundle] pathForResource:usedLanguage ofType:@"lproj"]];
+    // 接入方可能精简了语言包，不能假设支持的语言都有对应资源。
+    _languageBundle = [self tz_bundleForLanguage:usedLanguage];
+    if (!_languageBundle && ![usedLanguage isEqualToString:@"en"]) {
+        _languageBundle = [self tz_bundleForLanguage:@"en"];
+    }
+}
+
+- (NSBundle *)tz_bundleForLanguage:(NSString *)language {
+    NSString *path = [[NSBundle tz_imagePickerBundle] pathForResource:language ofType:@"lproj"];
+    return path.length ? [NSBundle bundleWithPath:path] : nil;
 }
 
 @end
